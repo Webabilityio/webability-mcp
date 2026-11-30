@@ -161,6 +161,11 @@ export function classifyToolError(text: string): string {
   const errno = first.match(/\b(ENOTFOUND|ECONNREFUSED|ECONNRESET|ETIMEDOUT|EAI_AGAIN|EHOSTUNREACH|CERT_[A-Z_]+)\b/)
   if (errno) return `fetch_failed: ${errno[1]}`
   if (/net::ERR_|page\.goto|navigation|Navigation/.test(first)) return `navigation_failed: ${msg}`.slice(0, MAX_ERROR_CHARS)
+  // Lite advertises the Full tools as stubs and refuses them. That is a
+  // capability gap in this install, not a bug: report it under the same
+  // `unsupported` code the hosted-only tools use, so an agent branching on the
+  // code finds the answer instead of an "exception".
+  if (/runs on \*\*WebAbility MCP Full\*\*|Connect Full|Listed as Full stubs/i.test(first)) return `unsupported: ${msg}`.slice(0, MAX_ERROR_CHARS)
   if (/not available|is disabled|cannot reach a localhost/i.test(first)) return `unsupported: ${msg}`.slice(0, MAX_ERROR_CHARS)
   if (/is required|are required|requires |must be|pass |needs a [a-z]+|Could not parse|Unknown tool|not both|No (stored )?(scan|audit)/i.test(first)) return `invalid_args: ${msg}`.slice(0, MAX_ERROR_CHARS)
   return `exception: ${msg.replace(/^[^:]*(?:failed|error):\s*/i, '')}`.slice(0, MAX_ERROR_CHARS)

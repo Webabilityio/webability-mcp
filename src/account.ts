@@ -13,6 +13,27 @@ import { forgetValidatedToken } from './tokenCache.js'
 
 export const DASHBOARD_ORIGIN = (process.env.WEBABILITY_DASHBOARD_URL || 'https://app.webability.io').replace(/\/+$/, '')
 
+/**
+ * Deep link into the dashboard (DEV-1591). An agent cannot click a plan
+ * selector, read a payment state, or look at a screenshot — a link is how it
+ * hands those back to the person.
+ *
+ * Every path here must be one `platform/app/src/routes/index.tsx` registers.
+ * Do not invent a segment: a 404 behind a helpful sentence is worse than no
+ * link, because the agent tells the human it exists.
+ */
+export function dashboardUrl(path = ''): string {
+  const clean = path.replace(/^\/+|\/+$/g, '')
+  return clean ? `${DASHBOARD_ORIGIN}/${clean}` : DASHBOARD_ORIGIN
+}
+
+/** The audit's own page (`/audits/:id`), where a human sees the checklist and evidence. */
+export const auditDashboardUrl = (id: number | string): string => dashboardUrl(`audits/${encodeURIComponent(String(id))}`)
+
+/** The site list, with each site's install tag and plan (`/scanner`). */
+export const sitesDashboardUrl = (): string => dashboardUrl('scanner')
+
+
 /** The dashboard's only self-serve plan (`VITE_PLAN_NAME` on the dashboard, `products.type` in the API). */
 export const UPGRADE_PLAN_NAME = 'single'
 

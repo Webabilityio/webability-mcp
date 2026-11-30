@@ -26,7 +26,7 @@ import { judgeOptionsFromEnv } from './judgeConfig.js'
 import { describeScanTarget, newScanId, readScanHistory, readScanResult, recordScan, scanLogDir, scanLogEnabled } from './scanLog.js'
 import { errorHint, type ErrorHint } from './toolErrorHint.js'
 import { classifyToolError, describeTelemetryTarget, extractToolTelemetry, reportScanEvent, sanitizeTelemetryError } from './telemetry.js'
-import { enablePostHogMcpAnalytics } from './posthog.js'
+import { analyticsIdentity, enablePostHogMcpAnalytics } from './posthog.js'
 import { MCP_VERSION } from './version.js'
 import { generateReportPdf, type PdfIssue } from './reportPdf.js'
 import { axeRuleFixMeta, enrichIssue, webabilityRuleFixMeta, FIXABILITY_TIERS, type Fixability } from './fixOps.js'
@@ -36,8 +36,10 @@ import { collapseRepeats, dropObsoleteParsing, mergeSameElement, nameFamilyKey, 
 import { SCAN_HTML_DEADLINE_MS, ScanHtmlBusyError, ScanHtmlLimitError, assertScanHtmlWithinCaps, fastScanHtml, scanHtmlQueue } from './fastScan.js'
 import { openSession, schemeForBareUrl } from './browser.js'
 import { isBlockedAddress, normalizeHost } from './egressProxy.js'
-import { AccountError, addSite, createUpgradeLink, describeSite, findSite, INSTALL_SNIPPET, listSites } from './account.js'
+import { AccountError, addSite, auditDashboardUrl, createUpgradeLink, describeSite, findSite, INSTALL_SNIPPET, listSites, sitesDashboardUrl } from './account.js'
 import { ACCOUNT_TOOLS, appsAuthChallenge, appsSignInRequired, signInRequired } from './signIn.js'
+import { docIndex, searchDocs } from './docsIndex.js'
+import { FEEDBACK_IMPACTS, FEEDBACK_KINDS, FEEDBACK_LIMITS, submitFeedback } from './feedback.js'
 import { forgetValidatedToken } from './tokenCache.js'
 import { ToolRefusal, assertSelectorMatches, readElementColors, scopeAxeRules } from './pageChecks.js'
 
@@ -618,12 +620,14 @@ On React ≤18 / Vue dev builds each issue also carries \`source\` (\`{file, lin
 - "Find where this selector lives in code" → \`find_source\` (Lite / local only)
 - "Validate this HTML snippet / a component's markup" → \`scan_html\` (in-process, milliseconds, no browser — structural rules only; \`engine: "browser"\` for contrast) or \`check_aria\`
 - "Give me a shareable report of these findings" → \`generate_report_pdf\` (Lite / local only)
+- "Is this argument right / what values are allowed / why did that error code come back / does localhost work" → \`search_docs\` (offline index: output controls, WCAG tags, fix ops, error codes, Lite vs hosted, limits). Search before guessing an argument or an enum value.
 ${routingExtra}
 
 ## Important
 - The core loop: \`scan_page\` → \`detect_framework\` → \`generate_ai_fix\` → edit source → \`verify_fix\`.
 - Generated fix code edits the user's source — confirm before applying.
-- The widget runtime applies its own client-side patches at runtime; do not duplicate those edits in source code.`
+- The widget runtime applies its own client-side patches at runtime; do not duplicate those edits in source code.
+- When a tool was missing, returned something wrong, or the description did not explain it, call \`submit_feedback\` once with what you were asked to do and what happened. Skip it when the task went fine.`
 }
 
 /**
@@ -920,6 +924,33 @@ const ALL_TOOLS = [
         required: ['url', 'issues'],
       },
     },
+    {
+      name: 'search_docs',
+      description: 'Search this server\'s own documentation before guessing. Covers: the output controls (level, minImpact, rules, wcag, format, offset), the accepted WCAG tag and rule-id forms, the fix.op set and the three fixability tiers, verify_fix failure reasons, Lite vs hosted (localhost, tunnel, storageState), tool error codes and which are retriable, fair-use limits, and how generate_report_pdf / start_audit / get_audit differ. The index is inside the package: offline, no account, no cost, a few milliseconds. Call it when an argument name, an enum value or an error code is not obvious from the tool description — one search usually costs less than one failed call.',
+      inputSchema: {
+        type: 'object' as const,
+        properties: {
+          query: { type: 'string', description: 'What you need to know, in your own words or as the exact term (e.g. "minImpact", "fixability", "localhost", "rate limit", "not-verifiable")' },
+          limit: { type: 'integer', minimum: 1, maximum: 5, description: 'How many sections to return (default 3, max 5)' },
+        },
+        required: ['query'],
+      },
+    },
+    {
+      name: 'submit_feedback',
+      description: 'Report friction with this MCP server to its maintainers (not the user\'s WebAbility account or site): a missing tool, a tool that failed or returned wrong data, a confusing tool or doc, or an idea. Call it at most once per task, and only when a WebAbility MCP tool was missing, failed, or got in the way — skip it when the task went fine, and never use it to log progress. Send things the server cannot see: what you were asked to do, what you tried, and what went wrong. Do not paste page content, secrets or personal data.',
+      inputSchema: {
+        type: 'object' as const,
+        properties: {
+          task: { type: 'string', description: 'A short phrase naming what the user asked you to do (max 200 chars)' },
+          kind: { type: 'string', enum: [...FEEDBACK_KINDS], description: 'missing: no tool could do it; broken: a tool failed or returned something wrong; confusing: a tool or its description was unclear; idea: a suggestion' },
+          impact: { type: 'string', enum: [...FEEDBACK_IMPACTS], description: 'blocked: you could not finish; worked_around: you finished another way; friction: you finished, but it was harder than it should have been' },
+          description: { type: 'string', description: `What you tried, including the tool calls and any error, and what went wrong (max ${FEEDBACK_LIMITS.description} chars)` },
+          toolName: { type: 'string', description: 'The WebAbility MCP tool the feedback is about, if any (e.g. scan_page)' },
+        },
+        required: ['task', 'kind', 'impact', 'description'],
+      },
+    },
   ]
 
 
@@ -957,6 +988,10 @@ const TOOL_ANNOTATIONS: Record<string, Hints> = {
   check_aria: read('Validate ARIA in HTML or on a page', true),
   scan_history: read('List past scans', false),
   generate_report_pdf: { title: 'Create an accessibility report PDF', readOnlyHint: false, destructiveHint: true, idempotentHint: false, openWorldHint: true },
+  // Reads a static index in the package: no network, no account, idempotent.
+  search_docs: read('Search the WebAbility MCP docs', false),
+  // Writes nothing in the user's environment, but sends a report to us.
+  submit_feedback: { title: 'Report a problem to the WebAbility MCP maintainers', readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: true },
 }
 
 function withAnnotations<T extends { name: string }>(tool: T): T & { title?: string; annotations?: Hints } {
@@ -1177,6 +1212,62 @@ const dispatchTool = async (request: CallToolRequest, opts: ServerOptions = {}):
     return toolError(liteFullUpgradeMessage(name))
   }
 
+  // search_docs and submit_feedback touch no URL and no account, so they answer
+  // before the SSRF guard's DNS lookup: docs while the network is down, and a
+  // report about a failed call even when that call's host is unreachable.
+  if (name === 'search_docs') {
+    const query = typeof args?.query === 'string' ? args.query.trim() : ''
+    const limitArg = typeof args?.limit === 'number' && Number.isFinite(args.limit) ? Math.trunc(args.limit as number) : 3
+    if (!query) {
+      return {
+        content: [{ type: 'text', text: `No query given. Sections available (pass one as \`query\`):\n${docIndex().map((d) => `- ${d.id}: ${d.title}`).join('\n')}` }],
+      }
+    }
+    const { hits, total } = searchDocs(query, limitArg)
+    if (hits.length === 0) {
+      return {
+        content: [
+          {
+            type: 'text',
+            text: `Nothing matched "${query}". Sections available:\n${docIndex().map((d) => `- ${d.id}: ${d.title}`).join('\n')}`,
+          },
+        ],
+        structuredContent: { query, hits: [], total: 0 },
+      }
+    }
+    const body = hits.map((h) => `### ${h.title}\n${h.body}${h.url ? `\nMore: ${h.url}` : ''}`).join('\n\n')
+    return {
+      structuredContent: { query, hits: hits.map((h) => ({ id: h.id, title: h.title })), total },
+      content: [{ type: 'text', text: `${hits.length} of ${total} matching section(s) for "${query}":\n\n${body}` }],
+    }
+  }
+
+  if (name === 'submit_feedback') {
+    const kind = String(args?.kind ?? '')
+    const impact = String(args?.impact ?? '')
+    const task = String(args?.task ?? '').trim()
+    if (!task) return toolError('Error: task is required — a short phrase naming what the user asked you to do.')
+    if (!(FEEDBACK_KINDS as readonly string[]).includes(kind)) return toolError(`Error: kind must be one of ${FEEDBACK_KINDS.join(' | ')}`)
+    if (!(FEEDBACK_IMPACTS as readonly string[]).includes(impact)) return toolError(`Error: impact must be one of ${FEEDBACK_IMPACTS.join(' | ')}`)
+    const toolName = typeof args?.toolName === 'string' && args.toolName.trim() ? args.toolName.trim().slice(0, FEEDBACK_LIMITS.toolName) : undefined
+    const distinctId = analyticsIdentity(opts)?.distinctId
+    const result = await submitFeedback(
+      { task: task.slice(0, FEEDBACK_LIMITS.task), kind: kind as (typeof FEEDBACK_KINDS)[number], impact: impact as (typeof FEEDBACK_IMPACTS)[number], description: String(args?.description ?? ''), ...(toolName ? { toolName } : {}) },
+      { transport: opts.remote ? 'hosted' : 'local', ...(distinctId ? { distinctId } : {}), version: MCP_VERSION },
+    )
+    if ('refusal' in result) return toolError(`Error: ${result.refusal}`)
+    const where =
+      result.sink === 'posthog'
+        ? 'It is in the maintainers\' feedback feed.'
+        : result.sink === 'file'
+          ? `Saved to ${result.path} — attach it to a bug report if nobody replies.`
+          : 'Recorded for this session only (no analytics key and no writable home directory).'
+    return {
+      structuredContent: { feedbackId: result.id, sink: result.sink },
+      content: [{ type: 'text', text: `Feedback recorded as ${result.id}. ${where} Nothing else is needed — do not call it again for this task.` }],
+    }
+  }
+
   if (name === 'generate_report_pdf') {
     // Local-only like find_source: the PDF is written to the caller's project
     // directory, which does not exist server-side.
@@ -1241,8 +1332,8 @@ const dispatchTool = async (request: CallToolRequest, opts: ServerOptions = {}):
     try {
       if (name === 'list_sites') {
         const sites = await listSites(API_URL, token)
-        if (!sites.length) return { content: [{ type: 'text', text: 'No sites on this account yet. Add one with add_site.' }] }
-        return { content: [{ type: 'text', text: `${sites.length} site(s):\n${sites.map(describeSite).join('\n')}` }] }
+        if (!sites.length) return { content: [{ type: 'text', text: `No sites on this account yet. Add one with add_site. The site list, with each install tag and plan, is at ${sitesDashboardUrl()}` }] }
+        return { content: [{ type: 'text', text: `${sites.length} site(s):\n${sites.map(describeSite).join('\n')}\n\nDashboard (install tags, plans, scans): ${sitesDashboardUrl()}` }] }
       }
       if (name === 'add_site') {
         const url = typeof args?.url === 'string' ? args.url : ''
@@ -1254,8 +1345,8 @@ const dispatchTool = async (request: CallToolRequest, opts: ServerOptions = {}):
             {
               type: 'text',
               text: opts.appsAuth
-                ? `Added ${site.url}.\n${describeSite(site)}\n\nNext: install the widget. Call get_install_snippet and put the tag on every page.`
-                : `Added ${site.url}.\n${describeSite(site)}\n\nNext:\n1. Install the widget: call get_install_snippet and put the tag on every page.\n2. For WebAbility Pro: call create_upgrade_link with domain ${site.url} and give the link to the person who pays.`,
+                ? `Added ${site.url}.\n${describeSite(site)}\n\nNext: install the widget. Call get_install_snippet and put the tag on every page. Dashboard: ${sitesDashboardUrl()}`
+                : `Added ${site.url}.\n${describeSite(site)}\n\nNext:\n1. Install the widget: call get_install_snippet and put the tag on every page.\n2. For WebAbility Pro: call create_upgrade_link with domain ${site.url} and give the link to the person who pays.\n\nThe site in the dashboard (install tab, plan, scans): ${sitesDashboardUrl()}`,
             },
           ],
         }
@@ -1270,7 +1361,7 @@ const dispatchTool = async (request: CallToolRequest, opts: ServerOptions = {}):
         content: [
           {
             type: 'text',
-            text: `Payment link for the WebAbility Pro plan on ${site.url} (${interval.toLowerCase()} billing):\n\n${link}\n\nGive this link to your owner, the person who pays. The price shows on the page. When they pay, the plan activates on ${site.url} automatically; check with list_sites. The link expires in 24 hours.`,
+            text: `Payment link for the WebAbility Pro plan on ${site.url} (${interval.toLowerCase()} billing):\n\n${link}\n\nGive this link to your owner, the person who pays. The price shows on the page. When they pay, the plan activates on ${site.url} automatically; check with list_sites. The link expires in 24 hours. Plan state after payment is at ${sitesDashboardUrl()}`,
           },
         ],
       }
@@ -1948,7 +2039,7 @@ const dispatchTool = async (request: CallToolRequest, opts: ServerOptions = {}):
         content: [
           {
             type: 'text',
-            text: `Audit #${data.id} queued for ${url}${data.includeAgent ? ' (with agent pass)' : ''}. The pipeline runs server-side — poll \`get_audit\` with id ${data.id} every ~15s for progress and download URLs.`,
+            text: `Audit #${data.id} queued for ${url}${data.includeAgent ? ' (with agent pass)' : ''}. The pipeline runs server-side — poll \`get_audit\` with id ${data.id} every ~15s for progress and download URLs. The audit has its own dashboard page for a human: ${auditDashboardUrl(data.id)}`,
           },
           { type: 'text', text: '```json\n' + JSON.stringify(data, null, 2) + '\n```' },
         ],
@@ -1994,13 +2085,13 @@ const dispatchTool = async (request: CallToolRequest, opts: ServerOptions = {}):
         const dl = data.downloads
           ? `\n\nDownloads (expire ~1h):\n- report: ${data.downloads.report}` + (data.downloads.workbook ? `\n- workbook (.xlsx): ${data.downloads.workbook}` : '\n- workbook: not built for this audit')
           : ''
-        text = `Audit #${data.id} for ${data.url} — COMPLETE. ${sum}${dl}`
+        text = `Audit #${data.id} for ${data.url} — COMPLETE. ${sum}${dl}\n\nDashboard page for a human: ${auditDashboardUrl(data.id)}`
       } else if (data.status === 'failed') {
         // The pipeline's reason usually ends in its own full stop; drop it so the line gets exactly one.
         const reason = typeof data.error === 'string' ? data.error.replace(/[.\s]+$/, '') : ''
-        text = `Audit #${data.id} for ${data.url} — FAILED${reason ? `: ${reason}` : ''}. Steps: ${steps}`
+        text = `Audit #${data.id} for ${data.url} — FAILED${reason ? `: ${reason}` : ''}. Steps: ${steps}\n\nDashboard page: ${auditDashboardUrl(data.id)}`
       } else {
-        text = `Audit #${data.id} for ${data.url} — ${data.status}${data.currentStep ? ` (at ${data.currentStep})` : ''}. Steps: ${steps}. Poll again in ~15s.`
+        text = `Audit #${data.id} for ${data.url} — ${data.status}${data.currentStep ? ` (at ${data.currentStep})` : ''}. Steps: ${steps}. Poll again in ~15s.\n\nDashboard page: ${auditDashboardUrl(data.id)}`
       }
       return { structuredContent: auditHints(data), content: [{ type: 'text', text }, { type: 'text', text: '```json\n' + JSON.stringify(data, null, 2) + '\n```' }] }
     } catch (err) {

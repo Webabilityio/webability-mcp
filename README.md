@@ -211,7 +211,9 @@ Filters apply before the 50-item cap, so `minImpact: "serious"` returns every se
 | `generate_report_pdf` | Lite only | Turn scan findings into a branded WebAbility accessibility-report PDF saved next to the project — free, no account. Pass the `issues[]` from `scan_page`. For the full audit deliverable (Excel + evidence), use `start_audit`. |
 | `visual_audit` | Full (free w/ account; stub on Lite) | Pixel-level audit via vision (icon contrast, focus visibility, looks-like-a-button-but-isn't) |
 | `start_audit` | Full (free w/ account; stub on Lite) | Kick off the full server-side audit deliverable (report + Excel workbook). Returns an id to poll. |
-| `get_audit` | Full (free w/ account; stub on Lite) | Check an audit's progress and, once complete, get the severity summary + report/workbook download URLs. |
+| `get_audit` | Full (free w/ account; stub on Lite) | Check an audit's progress and, once complete, get the severity summary + report/workbook download URLs, plus the audit's dashboard page for a human |
+| `search_docs` | Lite + Full | Search this server's own docs offline — output controls, WCAG tags, fix ops and fixability, `verify_fix` reasons, Lite vs hosted (localhost, tunnel), error codes, limits. Milliseconds, no account, no network. |
+| `submit_feedback` | Lite + Full | Report a missing / broken / confusing tool to the maintainers, once per task. Goes to PostHog when a key is configured, otherwise to `~/.webability/feedback.jsonl`. |
 
 ## When to use this MCP
 

@@ -10,6 +10,8 @@ This document covers, per feature, what stays on your machine and what leaves it
 - **Two tools** — `generate_ai_fix` and `visual_audit` — send additional content (an HTML snippet, or a screenshot) to WebAbility's API so it can call a third-party LLM on your behalf. WebAbility does not store that content; the LLM provider sees it in transit under its own retention policy.
 - **`generate_report_pdf`** (local server only) sends the findings you pass it, with their HTML snippets, selectors and the page URL, to WebAbility's API to render the PDF.
 - **Scan history is written only to your disk** (`~/.webability/scans/`) — never uploaded.
+- **`submit_feedback`** sends exactly what the agent wrote — `task`, `kind`, `impact`, `description`, optional tool name — to PostHog (hosted, or local when you set a PostHog key). No page content, and bearer tokens / email addresses are redacted. Without a key it appends one line to `~/.webability/feedback.jsonl` and sends nothing.
+- **`search_docs`** reads a static index inside this package. No network, no account.
 
 ## Tools that run locally
 

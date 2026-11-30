@@ -8,6 +8,7 @@
  * telemetry events use, so a dashboard code and an agent code never differ.
  */
 import { classifyToolError } from './telemetry.js'
+import { dashboardUrl } from './account.js'
 
 export interface ErrorNext {
   tool: string
@@ -42,16 +43,16 @@ export function errorHint(tool: string, args: Record<string, unknown> | undefine
 function nextFor(code: string, tool: string, args: Record<string, unknown> | undefined): ErrorNext {
   switch (code) {
     case 'auth_required':
-      return { tool, action: 'sign in to WebAbility (run `webability login`, or connect https://mcp.webability.io/mcp/auth), then repeat this call' }
+      return { tool, action: `sign in to WebAbility (run \`webability login\`, or connect https://mcp.webability.io/mcp/auth, or sign in at ${dashboardUrl()}), then repeat this call` }
     case 'rate_limited':
     case 'timeout':
     case 'fetch_failed':
       return { tool, ...(args ? { args } : {}), action: 'wait, then repeat this call' }
     case 'blocked':
     case 'blocked_url':
-      return { tool: 'scan_html', action: 'the page cannot be fetched by this server; pass its markup as `html`, or run the local MCP server' }
+      return { tool: 'scan_html', action: 'the page cannot be fetched by this server; pass its markup as `html`, or run the local MCP server (search_docs with "localhost" explains both routes)' }
     case 'unsupported':
-      return { tool: 'get_rules', action: 'this tool is not available on this server; see the message for the supported route' }
+      return { tool: 'get_rules', action: 'this tool is not available on this server; see the message for the supported route, or search_docs for "lite vs hosted"' }
     case 'invalid_args':
       return { tool, action: 'fix the arguments named in the message, then repeat this call' }
     default:

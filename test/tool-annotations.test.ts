@@ -50,6 +50,6 @@ test('tools that create something, spend credit, or send page content are not re
   // writes a file and posts findings to the API. generate_ai_fix /
   // visual_audit: send an HTML snippet / screenshot to a third-party model.
   // add_site: adds a site to the account. create_upgrade_link: creates a
-  // Stripe Checkout session.
-  assert.deepEqual(writes, ['add_site', 'create_upgrade_link', 'generate_ai_fix', 'generate_report_pdf', 'start_audit', 'visual_audit'])
+  // Stripe Checkout session. submit_feedback: sends a report to us.
+  assert.deepEqual(writes, ['add_site', 'create_upgrade_link', 'generate_ai_fix', 'generate_report_pdf', 'start_audit', 'submit_feedback', 'visual_audit'])
 })
