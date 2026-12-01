@@ -315,6 +315,23 @@ test('parseCookies defaults a cookie to the scan target origin', () => {
   assert.deepEqual(parseCookies(undefined, 'https://a.test'), { cookies: [] })
 })
 
+test('diff_scan counts each side against the request, not the union', async () => {
+  // The two live sides run the same steps, so the union of their outcomes can
+  // hold twice the requested count: a one-step request that succeeds on the
+  // baseline and fails on the current side used to render "1 of 2 step(s)",
+  // a denominator the caller never sent, with "then" placing the failure
+  // after a success that happened on the other page.
+  const r = await call('diff_scan', {
+    baselineUrl: `${base}/gated`,
+    url: `${base}/two`,
+    cookies: [{ name: 'sid', value: 'ok' }],
+    interactions: [{ waitFor: '#app' }],
+  })
+  assert.equal(r.isError, false, r.text)
+  assert.match(r.text, /Setup \(current\): 0 of 1 step\(s\) ran, then waitFor "#app" failed/, r.text.slice(0, 500))
+  assert.doesNotMatch(r.text, /of 2 step\(s\)/, `a one-step request must never report two: ${r.text.slice(0, 500)}`)
+})
+
 test('parseCookies refuses what Playwright would refuse, by entry', () => {
   const cases: Array<[unknown, RegExp]> = [
     [[{ name: 'a', value: 'b', url: 'https://x.test', domain: '.x.test' }], /sets both url and domain/],
@@ -396,11 +413,21 @@ test('runInteractions stops when the setup budget is gone', async () => {
   assert.match(out[1]!.error!, /budget ran out/)
 })
 
-test('setupNote names the failing step, never a cookie value', () => {
-  assert.equal(setupNote([], 0), '')
-  assert.equal(setupNote([{ step: 'click "#a"', ok: true }], 2), 'Setup: 1 step(s) ran; 2 cookies applied.')
+test('setupNote counts the steps the caller sent, not just the ones it reached', () => {
+  // Live 2026-12-01: a 2-step request whose first step failed reported
+  // "0 of 1 step(s) ran", so the caller could not tell its second step was
+  // never attempted. The denominator is the request, not the attempt.
   assert.equal(
-    setupNote([{ step: 'click "#a"', ok: true }, { step: 'fill "#b"', ok: false, error: 'Timeout' }], 0),
+    setupNote([{ step: 'waitFor "h1"', ok: false, error: 'Timeout 5000ms exceeded.' }], 0, 2),
+    'Setup: 0 of 2 step(s) ran, then waitFor "h1" failed (Timeout 5000ms exceeded.). The scan measured the page as it was after that failure.',
+  )
+})
+
+test('setupNote names the failing step, never a cookie value', () => {
+  assert.equal(setupNote([], 0, 0), '')
+  assert.equal(setupNote([{ step: 'click "#a"', ok: true }], 2, 1), 'Setup: 1 step(s) ran; 2 cookies applied.')
+  assert.equal(
+    setupNote([{ step: 'click "#a"', ok: true }, { step: 'fill "#b"', ok: false, error: 'Timeout' }], 0, 2),
     'Setup: 1 of 2 step(s) ran, then fill "#b" failed (Timeout). The scan measured the page as it was after that failure.',
   )
   for (const step of [{ click: '#a' }, { waitFor: '#b' }, { wait: 5 }, { fill: { selector: '#c', value: 'secret' } }]) {

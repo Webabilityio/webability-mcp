@@ -1585,7 +1585,7 @@ const dispatchTool = async (request: CallToolRequest, opts: ServerOptions = {}):
       // What the caller's own steps did to the page, before any finding: a
       // failed step means the DOM is not the one asked for, and the result
       // says so above the counts rather than leaving the caller to notice.
-      const setupLine = setupNote(scanned.setup ?? [], cookieParse.cookies.length)
+      const setupLine = setupNote(scanned.setup ?? [], cookieParse.cookies.length, stepParse.steps.length)
       // Logged in, but the scan landed on a sign-in page: the session has
       // expired. Never report the login screen as the app.
       if (isAuthWall(result.blocked) && (storageState || cookieParse.cookies.length)) {
@@ -1979,7 +1979,7 @@ const dispatchTool = async (request: CallToolRequest, opts: ServerOptions = {}):
 
       // A failed setup step means the element may not have been on screen at
       // all, so it goes above the verdict rather than into a footnote.
-      const setupLine = setupNote(vfSetup, cookieParse.cookies.length)
+      const setupLine = setupNote(vfSetup, cookieParse.cookies.length, stepParse.steps.length)
       const text = (setupLine ? setupLine + '\n' : '') + (resolved
         ? `VERIFIED: no ${wcag ? `${wcag} ` : ''}violation remains on \`${selector}\` at ${url}.`
         : `NOT RESOLVED: ${remaining.length} ${wcag ? `${wcag} ` : ''}violation(s) still present on \`${selector}\` at ${url}. The fix did not clear them — see remainingIssues[] for what remains.`)
@@ -2016,12 +2016,15 @@ const dispatchTool = async (request: CallToolRequest, opts: ServerOptions = {}):
     if ('error' in diffCookieParse) return toolError(`Error: ${diffCookieParse.error}`)
     const diffStepParse = parseInteractions(args?.interactions)
     if ('error' in diffStepParse) return toolError(`Error: ${diffStepParse.error}`)
-    const diffSetup: InteractionOutcome[] = []
+    // Per side, not one union: the two sides (and the reload diff_scan does to
+    // detect instability) each run the caller's steps, so a union holds several
+    // outcome arrays for one request and cannot be counted against it.
+    const diffSetup: { side: string; outcomes: InteractionOutcome[]; cookies: number }[] = []
 
     type Projected = ReturnType<typeof enrichIssue> & { id: string; impact?: string }
     /** Which DOM a side measured. Absent on archives written before the field existed. */
     type SideWidget = { view: 'source' | 'applied' | 'unknown'; mode: 'blocked' | 'applied' | 'none'; blocked: number; visitorVerified: boolean } | undefined
-    const live = async (target: string, signal?: AbortSignal): Promise<{ issues: Projected[]; blocked?: unknown; widget?: SideWidget }> => {
+    const live = async (target: string, signal?: AbortSignal, sideLabel = 'page'): Promise<{ issues: Projected[]; blocked?: unknown; widget?: SideWidget }> => {
       // Cookies without an explicit domain are scoped to the URL they were
       // resolved against, so resolve them per side: an authenticated
       // staging-versus-production comparison must not send production's
@@ -2042,9 +2045,10 @@ const dispatchTool = async (request: CallToolRequest, opts: ServerOptions = {}):
       }
       const t = tunnelTargetFor(target, (args as any)?.tunnel_secret)
       const { result, pointers, setup } = await scanPageOnEngine(target, t, args?.viewport, scanOptions, Boolean(opts.remote), signal, opts.openSession)
-      // Steps run per live side, so report the union: a step that failed on
-      // either side means one of the two DOMs is not the one asked for.
-      if (setup?.length) diffSetup.push(...setup)
+      // Steps run per live side, so keep this side's own outcomes: a step that
+      // failed on either side means one of the two DOMs is not the one asked
+      // for, and the note says which one.
+      if (setup?.length) diffSetup.push({ side: sideLabel, outcomes: setup, cookies: 'error' in sideCookies ? 0 : sideCookies.cookies.length })
       if (result.blocked) return { issues: [], blocked: result.blocked, widget: result.widget }
       const project = (i: any): Projected => enrichIssue({ id: i.id, impact: i.impact, wcag: i.wcag, type: i.type, message: i.message, selector: i.selector, html: i.html?.slice(0, 400), fix: i.fix, ...(pointers[i.selector] ? { source: pointers[i.selector] } : {}) })
       return { issues: mergeSameElement(result.issues.map(project)), widget: result.widget }
@@ -2080,7 +2084,7 @@ const dispatchTool = async (request: CallToolRequest, opts: ServerOptions = {}):
         const stop = new AbortController()
         const both = signal ? AbortSignal.any([signal, stop.signal]) : stop.signal
         const side = async (name: string, id: string | undefined, target: string | undefined) => {
-          const scan = id ? stored(id) : await live(target!, both)
+          const scan = id ? stored(id) : await live(target!, both, name)
           if ((scan as any).blocked) throw new Error(`${name} ${target} was BLOCKED (${(scan as any).blocked.reason}) — not scanned, cannot diff`)
           return scan
         }
@@ -2208,7 +2212,19 @@ const dispatchTool = async (request: CallToolRequest, opts: ServerOptions = {}):
       const idNote = issues.added.length && issues.gone.length ? ' If you changed a fixed element\'s class/id, it appears in BOTH fixed[] and new[] — compare selectors before calling it a regression.' : ''
       // Page setup (DEV-1598) goes above the verdict: if a step failed, one of
       // the two sides is not the page the caller meant to compare.
-      const diffSetupLine = setupNote(diffSetup, diffCookieParse.cookies.length)
+      // One note per side. A side that was loaded more than once keeps the
+      // load that shows a failure, so an intermittent step is not reported as
+      // a clean one.
+      const perSide = new Map<string, { outcomes: InteractionOutcome[]; cookies: number }>()
+      for (const entry of diffSetup) {
+        const prev = perSide.get(entry.side)
+        const prevFailed = prev?.outcomes.some((o) => !o.ok)
+        if (!prev || (entry.outcomes.some((o) => !o.ok) && !prevFailed)) perSide.set(entry.side, entry)
+      }
+      const diffSetupLine = [...perSide]
+        .map(([side, entry]) => setupNote(entry.outcomes, entry.cookies, diffStepParse.steps.length, side))
+        .filter(Boolean)
+        .join(' ')
       return {
         content: [
           { type: 'text', text: (diffSetupLine ? diffSetupLine + '\n' : '') + verdict + viewWarning + loadNote + idNote + (isFiltered(diffControls) ? describeControls(diffControls) : '') + (payload.truncated ? ` Lists capped at ${CAP} (severity-sorted).` : '') },
@@ -2627,8 +2643,8 @@ const dispatchTool = async (request: CallToolRequest, opts: ServerOptions = {}):
                 ? SESSION_EXPIRED_NOTE(authRedirects.map((o) => o.requested), storageState ? 'storageState' : 'cookies') + '\n\n'
                 : '') +
               `# Flow Scan Report\n\n` +
-              (setupNote(flowSetup, flowCookieParse.cookies.length)
-                ? setupNote(flowSetup, flowCookieParse.cookies.length) + ' (on the first page only; the rest of the journey reused that session)\n'
+              (setupNote(flowSetup, flowCookieParse.cookies.length, flowStepParse.steps.length)
+                ? setupNote(flowSetup, flowCookieParse.cookies.length, flowStepParse.steps.length) + ' (on the first page only; the rest of the journey reused that session)\n'
                 : '') +
               `Pages requested: ${requested.length}\n` +
               `Pages scanned: ${scannedPages.length}\n` +

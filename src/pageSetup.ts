@@ -316,14 +316,23 @@ function noMethod(name: string): string {
 /**
  * One line for a tool result. Empty when every step worked (the caller does
  * not need to be told that a click it asked for happened).
+ *
+ * `requested` is the number of steps the caller sent, and it is the only
+ * honest denominator: `runInteractions` stops at the first failure and records
+ * only what it reached, and one request can produce several outcome arrays
+ * (diff_scan re-loads each side to detect instability), so counting what was
+ * recorded reports "0 of 1" for a two-step request and "2 of 4" for a one-step
+ * one. `side` names which page the note is about when a tool measures two.
  */
-export function setupNote(outcomes: InteractionOutcome[], cookieCount: number): string {
+export function setupNote(outcomes: InteractionOutcome[], cookieCount: number, requested: number, side?: string): string {
   const failed = outcomes.find((o) => !o.ok)
-  const done = outcomes.filter((o) => o.ok).length
+  const total = requested > 0 ? requested : outcomes.length
+  const done = Math.min(outcomes.filter((o) => o.ok).length, total)
+  const tag = side ? `Setup (${side})` : 'Setup'
   const cookieNote = cookieCount ? `${cookieCount} cookie${cookieCount === 1 ? '' : 's'} applied` : ''
   if (failed) {
-    return `Setup: ${done} of ${outcomes.length} step(s) ran, then ${failed.step} failed (${failed.error}). The scan measured the page as it was after that failure${cookieNote ? `; ${cookieNote}` : ''}.`
+    return `${tag}: ${done} of ${total} step(s) ran, then ${failed.step} failed (${failed.error}). The scan measured the page as it was after that failure${cookieNote ? `; ${cookieNote}` : ''}.`
   }
-  if (!outcomes.length) return cookieNote ? `Setup: ${cookieNote}.` : ''
-  return cookieNote ? `Setup: ${done} step(s) ran; ${cookieNote}.` : ''
+  if (!outcomes.length) return cookieNote ? `${tag}: ${cookieNote}.` : ''
+  return cookieNote ? `${tag}: ${done} step(s) ran; ${cookieNote}.` : ''
 }
