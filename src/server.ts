@@ -3,6 +3,7 @@
 import { Server } from '@modelcontextprotocol/sdk/server/index.js'
 import { CallToolRequestSchema, ErrorCode, ListResourcesRequestSchema, ListToolsRequestSchema, McpError, ReadResourceRequestSchema, type CallToolRequest } from '@modelcontextprotocol/sdk/types.js'
 import { CARD_RESOURCE_URI, CARD_TOOLS, cardExtension, cardResource, cardResourceContents, cardToolMeta, scanCard, verifyCard } from './appCards.js'
+import { INFO_RESOURCE_URI, infoResource, infoResourceContents } from './info.js'
 import { resolveAuthToken } from './authToken.js'
 import { STORAGE_STATE_PROPERTY, SESSION_EXPIRED_NOTE, authWallHint, isAuthWall, lateAuthWall, loadStorageState, storageStateRefusal, type StorageState } from './storageState.js'
 import { AI_FIX_FRAMEWORKS, aiFixFramework, detectPageStack, type PageStack } from './siteFramework.js'
@@ -3518,8 +3519,9 @@ export function createServer(opts: ServerOptions = {}) {
     { capabilities: { tools: {}, resources: {}, extensions: cardExtension() }, instructions: buildInstructions(isLite, opts.appsAuth === true) + surfaceNote(isLite, opts.appsAuth === true, opts.toolset) },
   )
   server.setRequestHandler(ListToolsRequestSchema, () => handleListTools(opts))
-  server.setRequestHandler(ListResourcesRequestSchema, () => ({ resources: [cardResource()] }))
+  server.setRequestHandler(ListResourcesRequestSchema, () => ({ resources: [infoResource(), cardResource()] }))
   server.setRequestHandler(ReadResourceRequestSchema, (req) => {
+    if (req.params.uri === INFO_RESOURCE_URI) return infoResourceContents({ lite: isLite })
     if (req.params.uri !== CARD_RESOURCE_URI) throw new McpError(ErrorCode.InvalidParams, `Unknown resource: ${req.params.uri}`)
     return cardResourceContents()
   })

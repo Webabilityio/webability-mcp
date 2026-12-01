@@ -21,3 +21,12 @@ test('server.json registry entries match package.json too', () => {
   assert.equal(meta.version, pkg.version)
   for (const p of meta.packages ?? []) assert.equal(p.version, pkg.version)
 })
+
+test('gemini-extension.json carries the same version', () => {
+  // Bumped by the mirror build and by every release, but nothing asserted it:
+  // the 1.12.0 bump moved package.json, MCP_VERSION and server.json and left
+  // this one at the previous release until the full suite caught it.
+  const pkg = JSON.parse(readFileSync(join(import.meta.dirname, '../package.json'), 'utf8'))
+  const ext = JSON.parse(readFileSync(join(import.meta.dirname, '../gemini-extension.json'), 'utf8'))
+  assert.equal(ext.version, pkg.version)
+})

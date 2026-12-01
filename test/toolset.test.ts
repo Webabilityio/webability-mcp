@@ -32,6 +32,9 @@ import { Client } from '@modelcontextprotocol/sdk/client/index.js'
 import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js'
 
 import { createServer } from '../src/server.ts'
+import { CARD_URL, INFO_PATH, INFO_URL, infoMarkdown } from '../src/info.ts'
+import { PUBLIC_URL } from '../src/signIn.ts'
+import { SERVER_CARD_PATH } from '../src/serverCard.ts'
 import { TOOLSET_ENV, TOOLSET_NAMES, TOOLSET_PARAM, TOOLSETS, parseToolset, sameToolset, toolsetTools } from '../src/toolset.ts'
 
 const MCP_SRC = dirname(dirname(fileURLToPath(import.meta.url)))
@@ -68,6 +71,69 @@ async function call(name: string, args: Record<string, unknown>, opts: Record<st
 }
 
 const PRESETS = TOOLSET_NAMES.filter((n): n is Exclude<(typeof TOOLSET_NAMES)[number], 'all'> => n !== 'all')
+
+test('the info resource describes the presets that actually exist', async () => {
+  // DEV-1604: an agent arrives with 22 tool descriptions and no call order.
+  // The document is DERIVED from toolset.ts, so a renamed preset or an entry
+  // left out of its own preset must fail here, not read as a stale promise.
+  const cl = await connect({})
+  const { resources } = await cl.listResources()
+  const info = resources.find((r) => r.uri === 'webability://info')
+  assert.ok(info, `webability://info must be listed: ${resources.map((r) => r.uri).join(', ')}`)
+  const read: any = await cl.readResource({ uri: 'webability://info' })
+  await cl.close()
+  const text = String(read.contents?.[0]?.text ?? '')
+  assert.ok(text.length > 400, 'the info document must be more than a heading')
+
+  for (const name of TOOLSET_NAMES) {
+    assert.match(text, new RegExp(`\\?\?tools=${name}|### ${name}`), `info must name the "${name}" preset`)
+  }
+  for (const preset of PRESETS) {
+    const entry = TOOLSETS[preset].entry
+    assert.ok(TOOLSETS[preset].tools.includes(entry), `${preset}'s entry "${entry}" must be in its own tool list`)
+    assert.ok(text.includes(`\`${entry}\``), `info must name ${preset}'s entry tool ${entry}`)
+  }
+  // The local-only tools are described as local-only, not advertised as hosted.
+  assert.match(text, /find_source|scan_history|generate_report_pdf/)
+})
+
+test('the info document describes the edition that is serving it', async () => {
+  // stdio is Lite: the audit and vision tools are listed stubs that run on
+  // hosted Full, so the hosted sentence ("OAuth sign-in ... unlocks") is a
+  // promise this transport cannot keep. The hosted copy keeps that wording.
+  const lite = await connect({})
+  const liteRead: any = await lite.readResource({ uri: 'webability://info' })
+  await lite.close()
+  const liteText = String(liteRead.contents?.[0]?.text ?? '')
+  assert.match(liteText, /Lite/, 'the local document must say it is Lite')
+  assert.match(liteText, /hosted Full/, 'and must say where the audit tools actually run')
+  assert.match(liteText, /webability login/, 'and the command that signs in for account tools')
+  // Two claims that were false on this transport: Lite has no per-IP limiter
+  // (anonGate is wired into http.ts only), and `webability login` cannot make a
+  // FULL_ONLY_TOOLS entry run — handleCallTool refuses those before it reads a
+  // token, so connecting hosted Full is the only path.
+  assert.doesNotMatch(liteText, /fair-use limits per IP/, 'stdio has no per-IP limiter')
+  assert.match(liteText, /no per-IP limiter/)
+  assert.match(liteText, /only way to run them/)
+
+  const hosted = await connect({ remote: true, authToken: 'test-token' })
+  const hostedRead: any = await hosted.readResource({ uri: 'webability://info' })
+  await hosted.close()
+  const hostedText = String(hostedRead.contents?.[0]?.text ?? '')
+  assert.doesNotMatch(hostedText, /This is Lite/, 'the hosted document must not call itself Lite')
+  assert.match(hostedText, /OAuth sign-in with a free account unlocks/)
+  assert.doesNotMatch(hostedText, /runs on hosted Full, not here/)
+})
+
+test('the document cites the origin it is served from', () => {
+  // MCP_PUBLIC_URL exists so a self-hosted deployment does not tell readers
+  // that mcp.webability.io is "this document".
+  assert.equal(INFO_URL, `${PUBLIC_URL}${INFO_PATH}`)
+  assert.equal(CARD_URL, `${PUBLIC_URL}${SERVER_CARD_PATH}`)
+  const text = infoMarkdown()
+  assert.ok(text.includes(`- This document: ${INFO_URL}`), 'info must cite its own URL')
+  assert.ok(text.includes(`- Server card: ${CARD_URL}`), 'and the card on the same origin')
+})
 
 test('a preset omits tools from tools/list instead of refusing them later', async () => {
   const all = await listed({})

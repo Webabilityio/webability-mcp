@@ -30,6 +30,11 @@ const SCAN_TOOLS: readonly string[] = ['scan_page', 'flow_scan', 'scan_html', 'd
 export interface Toolset {
   /** One line for `instructions`, in the reader's words. */
   summary: string
+  /**
+   * The tool to call first. `info.ts` publishes it, so a preset whose entry is
+   * not in its own tool list fails `test/toolset.test.ts`.
+   */
+  entry: string
   tools: readonly string[]
 }
 
@@ -41,22 +46,26 @@ export interface Toolset {
 export const TOOLSETS: Record<Exclude<ToolsetName, 'all'>, Toolset> = {
   scan: {
     summary: 'scan a page or a journey and read the findings',
+    entry: 'scan_page',
     tools: [...SCAN_TOOLS, ...ALWAYS],
   },
   fix: {
     summary: 'find a violation, generate a fix, edit the source, re-scan to verify',
+    entry: 'scan_page',
     // find_source is the local source route webability-fix names; it is
     // dropped on hosted, where the fix record carries the file instead.
     tools: ['scan_page', 'scan_html', 'detect_framework', 'generate_ai_fix', 'verify_fix', 'diff_scan', 'get_rules', 'check_color_contrast', 'check_aria', 'find_source', ...ALWAYS],
   },
   audit: {
     summary: 'scan, run the visual and full-site audits, and poll them',
+    entry: 'scan_page',
     // generate_report_pdf and scan_history are the two local-only steps the
     // webability-audit skill names; a scoped audit must not hide them.
     tools: ['scan_page', 'flow_scan', 'scan_html', 'diff_scan', 'visual_audit', 'start_audit', 'get_audit', 'get_rules', 'check_color_contrast', 'check_aria', 'generate_report_pdf', 'scan_history', ...ALWAYS],
   },
   setup: {
     summary: 'add a site, print the widget snippet, manage the account',
+    entry: 'add_site',
     // webability-setup scans its own site with the widget applied and reads
     // the framework before writing the snippet, so both stay.
     tools: ['add_site', 'list_sites', 'get_install_snippet', 'create_upgrade_link', 'check_color_contrast', 'scan_page', 'detect_framework', ...ALWAYS],

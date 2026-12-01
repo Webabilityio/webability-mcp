@@ -31,6 +31,7 @@ import { assertSigningSecret, handleOAuth, type OAuthHooks, wwwAuthenticate } fr
 import { anonCallCost, anonLimitClass, anonLimitMessage, appsAnonLimitMessage, calledTools, clientIp, createAnonLimiter, describeClientIpPolicy, operatorLimitClass, operatorLimitMessage } from './anonGate.js'
 import { APPS_MCP_PATH, MCP_PATH, MCP_PATHS, PUBLIC_URL, SIGN_IN_MCP_PATH, appsChallenge, resourceMetadataUrl } from './signIn.js'
 import { SERVER_CARD_PATH, getServerCard } from './serverCard.js'
+import { INFO_PATH, infoMarkdown } from './info.js'
 import { BodyTooLargeError, MCP_MAX_BODY_BYTES, declaredTooLarge, readBodyCapped } from './bodyLimit.js'
 import { setSecurityHeaders } from './securityHeaders.js'
 import { TOKEN_TTL_MS, validatedTokens as tokenCache } from './tokenCache.js'
@@ -286,6 +287,19 @@ const httpServer = createHttpServer(async (req, res) => {
       console.error('[server-card] build error:', err)
       sendJson(res, 500, { error: 'server_error' })
     }
+    return
+  }
+
+  // The catalog, for a client that reads a URL rather than an MCP resource.
+  // Same text as `webability://info`: an agent that arrives with only a base
+  // URL and no handshake still gets the presets and the call order (DEV-1604).
+  if (url.pathname === INFO_PATH && req.method === 'GET') {
+    res.writeHead(200, {
+      'Content-Type': 'text/plain; charset=utf-8',
+      'Access-Control-Allow-Origin': '*',
+      'Cache-Control': 'public, max-age=300',
+    })
+    res.end(infoMarkdown())
     return
   }
 

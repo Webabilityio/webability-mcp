@@ -12,6 +12,8 @@ import { spawn, type ChildProcess } from 'node:child_process'
 import { createServer, type Server } from 'node:http'
 import type { AddressInfo } from 'node:net'
 import { dirname, join } from 'node:path'
+
+import { INFO_URL, infoMarkdown } from '../src/info.ts'
 import { after, before, test } from 'node:test'
 import { fileURLToPath } from 'node:url'
 
@@ -90,4 +92,24 @@ test('a real preset is accepted and lists only its own tools', async () => {
   const names = [...text.matchAll(/"name":"([a-z_]+)"/g)].map((m) => m[1]!)
   assert.ok(names.includes('scan_page'), `scan keeps scan_page: ${text.slice(0, 200)}`)
   assert.ok(!names.includes('start_audit'), `scan hides start_audit: ${names.join(', ')}`)
+})
+
+test('GET /llms.txt serves the same catalog an agent would read as a resource', async () => {
+  // DEV-1604: a client that has only a base URL, and no handshake, must still
+  // learn the presets. Same text as webability://info, as plain text.
+  const r = await fetch(`${BASE}/llms.txt`)
+  assert.equal(r.status, 200, `llms.txt must exist: ${r.status}`)
+  assert.match(String(r.headers.get('content-type') ?? ''), /text\/plain/)
+  const body = await r.text()
+  for (const preset of ['all', 'scan', 'fix', 'audit', 'setup']) {
+    assert.ok(body.includes(`tools=${preset}`), `llms.txt must name the ${preset} preset`)
+  }
+  assert.ok(body.includes('# WebAbility MCP'), 'llms.txt must open as the catalog, not a stub')
+  // Same document as the resource — the child is spawned with MCP_PUBLIC_URL
+  // pointing at this test origin, so its self-references must use that origin
+  // and not the hardcoded hosted host. Compare everything except those lines.
+  const strip = (s: string) => s.replace(/^- (Server card|This document): .*$/gm, '')
+  assert.equal(strip(body), strip(infoMarkdown()), 'llms.txt must be the resource text')
+  assert.ok(body.includes(`- This document: ${BASE}/llms.txt`), `llms.txt must cite the origin it is served from: ${body.slice(-200)}`)
+  assert.ok(body.includes(`- Server card: ${BASE}/.well-known/mcp/server-card.json`))
 })
