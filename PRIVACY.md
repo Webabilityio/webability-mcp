@@ -12,6 +12,7 @@ This document covers, per feature, what stays on your machine and what leaves it
 - **Scan history is written only to your disk** (`~/.webability/scans/`) — never uploaded.
 - **`submit_feedback`** sends exactly what the agent wrote — `task`, `kind`, `impact`, `description`, optional tool name — to PostHog (hosted, or local when you set a PostHog key). No page content, and bearer tokens / email addresses are redacted. Without a key it appends one line to `~/.webability/feedback.jsonl` and sends nothing.
 - **`search_docs`** reads a static index inside this package. No network, no account.
+- **`cookies` / `interactions`** (page setup on `scan_page` and `flow_scan`) never reach WebAbility. Cookie name/value pairs are set on the browser context for that one call and discarded with it; results name cookies by COUNT, never by content. `storageState` is a local file and is refused on the hosted server.
 
 ## Tools that run locally
 
@@ -26,6 +27,15 @@ Every scan-shaped tool call (`scan_page`, `flow_scan`, `scan_html`, `visual_audi
 - `<scan-id>.json` — the full tool response, capped at your most recent 500 results (older ones are pruned)
 
 This never leaves your machine. Browse it with the `scan_history` tool or `jq`/`cat` directly. Disable with `WEBABILITY_SCAN_LOG=off`; relocate with `WEBABILITY_SCAN_LOG_DIR`.
+
+## Pages behind a login or a consent wall
+
+`scan_page` and `flow_scan` take `cookies` and `interactions` on both transports.
+
+- `cookies` are name/value pairs the caller sends with the call. They are put on the one browser context that call opens, before the first navigation, and the context is closed with the scan. Nothing is written to disk and nothing is stored between calls. **Values are secrets**: the result reports how many cookies were applied, never what they contained.
+- `interactions` are up to 10 steps (`click`, `fill`, `waitFor`, `wait`) the server runs on the page after it loads. The selectors and fill values travel with the call; the fill values are the only text the caller writes into the page, and they are also not echoed back.
+- On the hosted server both run inside our cloud browser, so a page behind a login is reachable without moving the session file: only the cookie pairs you name cross the wire.
+- `storageState` is a local-only file holding cookies **and** localStorage. The hosted server refuses it rather than reading a path it cannot see.
 
 ## Telemetry (sent to WebAbility, on by default)
 

@@ -26,6 +26,11 @@ export function sessionPage(session: BrowserSession): Page {
     // request to them, so their guards still decide.
     route: (u, h) => p().route(u, h),
     unroute: (u, h) => p().unroute(u, h),
+    // afterLoad hooks (page setup): click a consent button, fill a sign-in
+    // form, wait for a panel. Read from the live page like everything else.
+    click: (s, o) => p().click(s, o),
+    fill: (s, v, o) => p().fill(s, v, o),
+    waitForSelector: (s, o) => p().waitForSelector(s, o),
   })
   // axe scans iframes through the live page (read per call: the retry swaps it).
   return { ...page, playwrightPage: () => p() }

@@ -5,7 +5,7 @@
  * win; an `issue` object (as returned by scan_page) fills in what is missing.
  */
 
-export const VERIFY_FIX_VALID_KEYS = 'url, selector, wcag, viewport, tunnel_secret'
+export const VERIFY_FIX_VALID_KEYS = 'url, selector, wcag, viewport, tunnel_secret, cookies, interactions'
 
 const URL_ALIASES = ['page', 'pageUrl'] as const
 /** Every verify_fix arg that carries a URL — the hosted SSRF guard must cover all of them. */
@@ -13,7 +13,10 @@ export const VERIFY_FIX_URL_KEYS: readonly string[] = ['url', ...URL_ALIASES]
 const SELECTOR_ALIASES = ['element', 'target'] as const
 const RULE_ALIASES = ['rule', 'ruleId', 'rule_id', 'criterion', 'id'] as const
 // tunnel_secret: the hosted transport adds it to the schema for the localhost-via-tunnel flow.
-const KNOWN = new Set<string>(['url', 'selector', 'wcag', 'viewport', 'tunnel_secret', ...URL_ALIASES, ...SELECTOR_ALIASES, ...RULE_ALIASES, 'issue'])
+// cookies / interactions are page setup (DEV-1598) and are validated by
+// pageSetup.parseCookies / parseInteractions, not here — this module only has to
+// stop refusing them as unknown keys.
+const KNOWN = new Set<string>(['url', 'selector', 'wcag', 'viewport', 'tunnel_secret', 'cookies', 'interactions', ...URL_ALIASES, ...SELECTOR_ALIASES, ...RULE_ALIASES, 'issue'])
 
 export type VerifyFixArgs = { url?: string; selector?: string; wcag?: string; error?: string }
 

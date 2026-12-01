@@ -10,6 +10,16 @@ In Claude Code:
 /plugin install webability-accessibility --marketplace snayyar00/webability-mcp
 ```
 
+## Skills
+
+The plugin ships three skills, so Claude knows what to do with the tools:
+
+- `webability-fix` — find one WCAG issue in the repo, fix it in source, and prove it with a re-scan. Stops when the re-scan fails.
+- `webability-audit` — audit a page or a journey and report what was measured, never calling a blocked page clean.
+- `webability-setup` — connect a project: register the site, install the widget, verify it applied.
+
+They load automatically when the request matches. The same files are what `webability mcp install` writes into `~/.claude/skills`.
+
 ## What you can do
 
 - Scan a live page or a full user flow for WCAG 2.2 AA, ADA and Section 508 issues

@@ -38,10 +38,12 @@ import { openSession, schemeForBareUrl } from './browser.js'
 import { isBlockedAddress, normalizeHost } from './egressProxy.js'
 import { AccountError, addSite, auditDashboardUrl, createUpgradeLink, describeSite, findSite, INSTALL_SNIPPET, listSites, sitesDashboardUrl } from './account.js'
 import { ACCOUNT_TOOLS, appsAuthChallenge, appsSignInRequired, signInRequired } from './signIn.js'
+import { TOOLSET_ENV, TOOLSET_PARAM, parseToolset, toolsetAllows, toolsetHiddenCount, toolsetNote, toolsetRefusal, type ResolvedToolset } from './toolset.js'
 import { docIndex, searchDocs } from './docsIndex.js'
 import { FEEDBACK_IMPACTS, FEEDBACK_KINDS, FEEDBACK_LIMITS, submitFeedback } from './feedback.js'
 import { forgetValidatedToken } from './tokenCache.js'
 import { ToolRefusal, assertSelectorMatches, readElementColors, scopeAxeRules } from './pageChecks.js'
+import { COOKIES_PROPERTY, INTERACTIONS_PROPERTY, InteractionOutcome, describeStep, parseCookies, parseInteractions, runInteractions, setupNote, watchDocumentStatus, type InteractionPage, type SetupCookie, type SetupInteraction } from './pageSetup.js'
 
 /** Every arg that can carry a URL the server will navigate to; the hosted SSRF guard checks all of them. */
 export const HOSTED_URL_ARG_KEYS: string[] = [...new Set(['url', 'startUrl', 'baselineUrl', ...VERIFY_FIX_URL_KEYS])]
@@ -170,6 +172,10 @@ const errorHintByResponse = new WeakMap<object, Partial<ErrorHint>>()
 const fullScanResultByResponse = new WeakMap<object, unknown>()
 
 export interface ServerOptions {
+  /** Scoped tool surface (DEV-1599): all (default) | scan | fix | audit | setup.
+   *  Set from `WEBABILITY_MCP_TOOLSET` on stdio and `?tools=` on the hosted path.
+   *  A named subset is omitted from tools/list; it grants nothing. */
+  toolset?: string
   /** Remote/hosted mode (HTTP transport reachable from the internet): enables the SSRF
    *  URL allowlist and disables local-filesystem tools (find_source). Off for local stdio. */
   remote?: boolean
@@ -336,15 +342,27 @@ function VIEWPORT_FOR_TUNNEL(preset: unknown): { width: number; height: number }
   return { width: 1280, height: 800 }
 }
 
-async function withTunnelPage<T>(url: string, tunnel: TunnelTarget | null, viewport: { width: number; height: number }, fn: (page: any, status?: number) => Promise<T>, remote: boolean, signal?: AbortSignal): Promise<T> {
+interface TunnelPageOptions {
+  signal?: AbortSignal
+  /** verify_fix page setup: cookies go on the context before the navigation. */
+  cookies?: SetupCookie[]
+}
+
+async function withTunnelPage<T>(url: string, tunnel: TunnelTarget | null, viewport: { width: number; height: number }, fn: (page: any, status?: number) => Promise<T>, remote: boolean, options: TunnelPageOptions = {}): Promise<T> {
+  const cookies = options.cookies ?? []
   const session = await openSession({
     remote,
     contextOptions: { viewport },
     // A tunnel always installs the relay guard; with no tunnel the guard is
     // the hosted SSRF block, so a local run must not install it (localhost).
-    setupContext: (context) => (tunnel || remote ? installSsrfRoute(context, tunnel) : undefined),
+    // Cookies (verify_fix only) go on first, for the same reason as in
+    // scanPageOnEngine: the guard's HTTP/2 rebuild reuses this context.
+    setupContext: async (context) => {
+      if (cookies.length) await context.addCookies(cookies)
+      if (tunnel || remote) await installSsrfRoute(context, tunnel)
+    },
   })
-  if (closeOnAbort(session, signal)) throw new Error('aborted')
+  if (closeOnAbort(session, options.signal)) throw new Error('aborted')
   try {
     const response = await session.goto(url, { waitUntil: 'domcontentloaded', timeout: 30000 })
     return await fn(session.page, typeof response?.status === 'function' ? response.status() : undefined)
@@ -382,6 +400,18 @@ export interface PageScanOptions {
   widgetAppliedTimeoutMs?: number
   /** Logged-in scan (local only): Playwright storage state for the browser context. */
   storageState?: StorageState
+  /**
+   * Session cookies for the browser context, on BOTH transports (DEV-1598):
+   * the values travel with this call and are added before the first
+   * navigation. Nothing is stored server-side. Values are never echoed.
+   */
+  cookies?: SetupCookie[]
+  /**
+   * Steps to run after the document loads and before any detector: accept a
+   * consent wall, submit a sign-in, wait for a panel. Bounded (see
+   * pageSetup.ts) and reported back, so a half-prepared page is visible.
+   */
+  interactions?: SetupInteraction[]
 }
 
 /**
@@ -402,7 +432,7 @@ export async function scanPageOnEngine(
   remote: boolean,
   signal?: AbortSignal,
   open: typeof openSession = openSession,
-): Promise<{ result: EngineResult; pointers: Record<string, SourcePointer>; framework?: PageStack; finalUrl?: string }> {
+): Promise<{ result: EngineResult; pointers: Record<string, SourcePointer>; framework?: PageStack; finalUrl?: string; setup?: InteractionOutcome[] }> {
   const url = normalizeUrlArg(rawUrl)
   const viewport = tunnel
     ? VIEWPORT_FOR_TUNNEL(viewportPreset)
@@ -410,24 +440,61 @@ export async function scanPageOnEngine(
   // Logged-in scan (local only): the session rides in the context options, so
   // the --disable-http2 rebuild in openSession keeps it.
   const contextOptions = scanOptions.storageState && !remote ? { viewport, storageState: scanOptions.storageState } : { viewport }
+  const cookies = scanOptions.cookies ?? []
+  const interactions = scanOptions.interactions ?? []
+  // Steps run once, on the page the engine loaded; the outcomes are handed
+  // back so the tool result can say which step failed. Filled by afterLoad.
+  const setup: InteractionOutcome[] = []
   const session = await open({
     remote,
     contextOptions,
     // A tunnel always installs the relay guard; with no tunnel the guard is
     // the hosted SSRF block, so a local run must not install it (localhost).
     // Our own widget is refused there too — see installScanPageGuards.
-    setupContext: (context) => installScanPageGuards(context, { remote, tunnel, widget: scanOptions.widget ?? 'blocked' }),
+    // Cookies go on BEFORE the guards: setupContext runs once per context,
+    // including the HTTP/2 rebuild, so the retry carries the session too.
+    setupContext: async (context) => {
+      if (cookies.length) await context.addCookies(cookies)
+      await installScanPageGuards(context, { remote, tunnel, widget: scanOptions.widget ?? 'blocked' })
+    },
   })
   if (closeOnAbort(session, signal)) throw new Error('aborted')
+  // A step can navigate; the status of the document it left behind is the one
+  // that decides "blocked or not". Watched inside afterLoad, on the page the
+  // engine actually loaded: a --disable-http2 retry replaces the page, and a
+  // listener left on the discarded one would see nothing.
+  let statusWatch: ReturnType<typeof watchDocumentStatus>
+  let liveStatus: number | undefined
   try {
     const result = await runEngine({
       page: sessionPage(session),
       input: { url },
-      opts: { level: scanOptions.level, widget: scanOptions.widget ?? 'blocked', ...(scanOptions.widgetAppliedTimeoutMs !== undefined ? { widgetAppliedTimeoutMs: scanOptions.widgetAppliedTimeoutMs } : {}), scan: { dismissModals: true, ...(scanOptions.rootSelector ? { rootSelector: scanOptions.rootSelector } : {}), ...(scanOptions.judge ? { judge: scanOptions.judge } : {}) } },
+      opts: {
+        level: scanOptions.level,
+        widget: scanOptions.widget ?? 'blocked',
+        ...(scanOptions.widgetAppliedTimeoutMs !== undefined ? { widgetAppliedTimeoutMs: scanOptions.widgetAppliedTimeoutMs } : {}),
+        scan: { dismissModals: true, ...(scanOptions.rootSelector ? { rootSelector: scanOptions.rootSelector } : {}), ...(scanOptions.judge ? { judge: scanOptions.judge } : {}) },
+        // Read at scan time, after the steps. A missing live status falls back
+        // to the engine's own load status (core run.ts).
+        ...(interactions.length ? { mainStatus: () => liveStatus } : {}),
+        // After the document loads, before any detector (core run.ts step 1b).
+        ...(interactions.length
+          ? {
+              afterLoad: async (page: unknown) => {
+                const raw = (page as { playwrightPage?: () => unknown })?.playwrightPage?.()
+                statusWatch = watchDocumentStatus(raw)
+                setup.push(...(await runInteractions(page as InteractionPage, interactions)))
+                liveStatus = statusWatch?.status()
+              },
+            }
+          : {}),
+      },
     })
     // The page never loaded: an error, as before the engine (never "0 issues").
-    const loadError = result.stats.errors.find((e) => e.startsWith('load: '))
-    if (loadError) throw new Error(loadError.slice('load: '.length))
+    const loadError = result.stats.errors.find((e) => e.startsWith('load: ') || e.startsWith('setup: '))
+    if (loadError) throw new Error(loadError.replace(/^(load|setup): /, ''))
+    // A step that failed still scanned the page it left behind, which is the
+    // honest outcome; only a throw inside the hook is a failure (above).
     // scan() threw after a good load: the engine returns 0 issues plus an
     // engine:scan bug. A tool error, as before the engine (diff_scan would
     // otherwise mark every baseline finding fixed).
@@ -443,7 +510,8 @@ export async function scanPageOnEngine(
       if (late) return { result: { ...result, blocked: { reason: late.reason, signal: 'auth-wall:late-redirect' }, issues: [] } as EngineResult, pointers: {}, finalUrl: late.finalUrl }
     }
     const finalUrl: string | undefined = (() => { try { return session.page.url() } catch { return undefined } })()
-    if (result.blocked) return { result, pointers: {}, finalUrl }
+    const setupOut = setup.length ? { setup } : {}
+    if (result.blocked) return { result, pointers: {}, finalUrl, ...setupOut }
     const pointers = await collectSourcePointers(session.page, result.issues.map((i) => i.selector))
     // The SAME function detect_framework calls, read from the page the scan
     // just used, so the two tools cannot disagree.
@@ -453,8 +521,9 @@ export async function scanPageOnEngine(
     } catch {
       framework = undefined
     }
-    return { result, pointers, framework, finalUrl }
+    return { result, pointers, framework, finalUrl, ...setupOut }
   } finally {
+    statusWatch?.stop()
     await session.close()
   }
 }
@@ -567,7 +636,16 @@ function liteFullUpgradeMessage(toolName: string): string {
   )
 }
 
-function buildInstructions(isLite: boolean, apps = false): string {
+/** The paragraph that tells a scoped session what it cannot see, and the switch back. */
+function surfaceNote(isLite: boolean, apps: boolean, toolset?: string): string {
+  const choice = parseToolset(toolset)
+  if ('error' in choice) return ''
+  const listed = availableTools({ remote: !isLite, appsAuth: apps }).map((tool) => tool.name)
+  const hidden = toolsetHiddenCount(choice, listed)
+  return hidden ? `\n\n## This session's tool surface\n${toolsetNote(choice, hidden, !isLite)}` : ''
+}
+
+function buildInstructions(isLite: boolean, apps = false, toolset?: string): string {
   const edition = apps
     ? `This is **WebAbility** for ChatGPT. Scan and check tools work without signing in, under fair-use limits per IP. \`visual_audit\`, \`start_audit\`, \`get_audit\`, \`add_site\` and \`list_sites\` need a WebAbility account; called without one, ChatGPT asks the user to sign in.`
     : isLite
@@ -610,7 +688,7 @@ On React ≤18 / Vue dev builds each issue also carries \`source\` (\`{file, lin
 
 ## Tool routing
 - "Scan this page / URL / localhost" → \`scan_page\`
-- "Scan these pages of my site as one report" → \`flow_scan\` with \`autoNavigate\` (a URL list; it does not click or log in). Pages behind a login: local MCP + \`storageState\`
+- "Scan these pages of my site as one report" → \`flow_scan\` with \`autoNavigate\` (an ordered URL list; it follows URLs, it does not find them). Pages behind a login or a consent wall: pass \`cookies\` and \`interactions\` (both transports), or \`storageState\` for a local session file
 - "What does this WCAG rule check" → \`get_rules\`
 - "Suggest a fix for this issue" → \`detect_framework\` then \`generate_ai_fix\`
 - "Did my fix work?" → \`verify_fix\` (after you edit the code AND serve the change — closes scan → fix → verify)
@@ -622,6 +700,12 @@ On React ≤18 / Vue dev builds each issue also carries \`source\` (\`{file, lin
 - "Give me a shareable report of these findings" → \`generate_report_pdf\` (Lite / local only)
 - "Is this argument right / what values are allowed / why did that error code come back / does localhost work" → \`search_docs\` (offline index: output controls, WCAG tags, fix ops, error codes, Lite vs hosted, limits). Search before guessing an argument or an enum value.
 ${routingExtra}
+
+## A page that hides its content
+A consent wall, a sign-in screen or a closed panel means the scan measured something other than the app. Read \`blocked\` (the scan says the page was NOT scanned) and fix it in the call, not by hand:
+- \`cookies: [{name, value}]\` — a session cookie from a signed-in browser; set on the browser context for that call only, never stored, never echoed.
+- \`interactions: [{click}, {fill}, {waitFor}, {wait}]\` — up to 10 deterministic steps run after the page loads and before the scan: accept the consent button, submit the sign-in form, open the tab you want measured. The result lists every step under \`setup\`; a failed step is named and the scan still runs on the page it left behind.
+- \`storageState\` (local MCP only) — a Playwright session file with cookies AND localStorage.
 
 ## Important
 - The core loop: \`scan_page\` → \`detect_framework\` → \`generate_ai_fix\` → edit source → \`verify_fix\`.
@@ -648,7 +732,7 @@ const REMOTE_LOCALHOST_CAVEAT =
 const ALL_TOOLS = [
     {
       name: 'scan_page',
-      description: 'Scan a web page for WCAG accessibility issues. Works on any URL — deployed sites, localhost, staging. Returns `issues` (violations the scanner stands behind; findings the engines cannot decide are settled by the AI judge — a violation with a fix, or a pass recorded in `judged[]` with its reason — and anything unsettled is dropped, never listed for review) and a `summary`. On React ≤18 / Vue dev builds each issue carries `source` ({file, line, column, component}) read from the live component tree. Every issue carries a structured `fix.op` (add-attribute | set-attribute | remove-attribute | add-element | remove-element | add-text-content | suggest) with `fix.attribute` / `fix.value` when known, and a `fixability` tier (mechanical = apply as given; contextual = op known, value needs judgment; visual = needs rendered output, propose only).',
+      description: 'Scan a web page for WCAG accessibility issues. Works on any URL — deployed sites, localhost, staging. Returns `issues` (violations the scanner stands behind; findings the engines cannot decide are settled by the AI judge — a violation with a fix, or a pass recorded in `judged[]` with its reason — and anything unsettled is dropped, never listed for review) and a `summary`. On React ≤18 / Vue dev builds each issue carries `source` ({file, line, column, component}) read from the live component tree. Every issue carries a structured `fix.op` (add-attribute | set-attribute | remove-attribute | add-element | remove-element | add-text-content | suggest) with `fix.attribute` / `fix.value` when known, and a `fixability` tier (mechanical = apply as given; contextual = op known, value needs judgment; visual = needs rendered output, propose only). A consent wall or a sign-in screen hides the page: pass `cookies` (a session cookie) and `interactions` (click the consent button, fill and submit the form) and the scan measures what the page became — the result lists every step under `setup`.',
       inputSchema: {
         type: 'object' as const,
         properties: {
@@ -657,6 +741,8 @@ const ALL_TOOLS = [
           viewport: { type: 'string', enum: ['desktop', 'tablet', 'mobile'], description: 'Viewport size (default: desktop)' },
           widgetView: { type: 'string', enum: ['source', 'applied'], description: 'Which DOM to measure when the page embeds the WebAbility widget. "source" (default) blocks our widget so the scan sees the site\'s own markup. "applied" waits for the widget to finish patching and measures the visitor\'s view — slower, and reported as `widget.visitorVerified: true` only when the widget confirmed it had finished.' },
           sourceRoot: { type: 'string', description: 'Local project root (local installs only). Issues without a framework `source` pointer get `sourceCandidates[]` — files whose contents match the selector\'s id/class/attribute tokens.' },
+          ...COOKIES_PROPERTY,
+          ...INTERACTIONS_PROPERTY,
           ...STORAGE_STATE_PROPERTY,
           ...OUTPUT_CONTROL_PROPERTIES,
           ...OFFSET_PROPERTY,
@@ -666,7 +752,7 @@ const ALL_TOOLS = [
     },
     {
       name: 'verify_fix',
-      description: 'Re-scan a specific element after applying an accessibility fix and confirm the violation is gone. After you edit the code and serve it (deployed, staging, or http://localhost:3000), call this with the URL and the selector you fixed to get a machine-checked verified: true|false (DOM engines only — visual_audit findings are out of scope). Pass the WCAG criterion (e.g. "1.1.1") or axe rule id (e.g. "color-contrast") to check just that criterion; omit it to require the element be clean of ALL violations. A blocked page (bot-challenge / HTTP error) is reported as unverified, never a pass — verification fails closed. verified: true is only returned when the selector matched at least one element AND the criterion is one the DOM engines check; if the selector matches no element the result is verified: false with reason "not-found" ("selector matched no elements"), a criterion outside the coverage set returns reason "not-verifiable" ("not checked by any WebAbility tool"); a finding in scope that only the AI judge can settle, when the judge did not run or gave no verdict, also returns "not-verifiable", and shadow-DOM (>>>) / iframe selectors return "unsupported-selector" — pass the element\'s current selector, or re-run scan_page if your fix removed the element. Pair with scan_page → generate_ai_fix → verify_fix for a full find-fix-verify cycle.',
+      description: 'Re-scan a specific element after applying an accessibility fix and confirm the violation is gone. After you edit the code and serve it (deployed, staging, or http://localhost:3000), call this with the URL and the selector you fixed to get a machine-checked verified: true|false (DOM engines only — visual_audit findings are out of scope). Pass the WCAG criterion (e.g. "1.1.1") or axe rule id (e.g. "color-contrast") to check just that criterion; omit it to require the element be clean of ALL violations. A blocked page (bot-challenge / HTTP error) is reported as unverified, never a pass — verification fails closed. verified: true is only returned when the selector matched at least one element AND the criterion is one the DOM engines check; if the selector matches no element the result is verified: false with reason "not-found" ("selector matched no elements"), a criterion outside the coverage set returns reason "not-verifiable" ("not checked by any WebAbility tool"); a finding in scope that only the AI judge can settle, when the judge did not run or gave no verdict, also returns "not-verifiable", and shadow-DOM (>>>) / iframe selectors return "unsupported-selector" — pass the element\'s current selector, or re-run scan_page if your fix removed the element. Pair with scan_page → generate_ai_fix → verify_fix for a full find-fix-verify cycle. If the page is behind a login or a consent wall, pass the same `cookies` / `interactions` you sent scan_page — verifying on the sign-in screen proves nothing.',
       inputSchema: {
         type: 'object' as const,
         properties: {
@@ -674,13 +760,17 @@ const ALL_TOOLS = [
           selector: { type: 'string', description: 'CSS selector of the element you fixed — use the `selector` from the original scan_page issue' },
           wcag: { type: 'string', description: 'Optional: WCAG criterion (e.g. "1.1.1", "1.4.3") or axe rule id (e.g. "color-contrast") to verify specifically. Omit to require the element be free of ALL violations.' },
           viewport: { type: 'string', enum: ['desktop', 'tablet', 'mobile'], description: 'Viewport size (default: desktop). Use the same viewport the issue was found at.' },
+          // Same page setup as scan_page: a fix inside a login or behind a
+          // consent wall cannot be verified on the sign-in screen.
+          ...COOKIES_PROPERTY,
+          ...INTERACTIONS_PROPERTY,
         },
         required: ['url', 'selector'],
       },
     },
     {
       name: 'diff_scan',
-      description: 'Compare two scans of the same page and report what changed: `fixed[]` (in the baseline, gone now), `new[]` (regressions — not in the baseline, present now), `remaining[]` (still there). Page-level complement to verify_fix (one element). Baseline is a scan_history id (`baselineId`, local installs) or a live scan of `baselineUrl`; current is `url` (scanned live now) or another history id (`currentId`). Live scans run a second time when they differ, and a difference that does not hold goes to `unstable[]`, so a changed page can take twice as long. Findings are matched by issue id (rule + element), so a changed class/id on a fixed element reads as fixed AND new — check `new[]` before calling it a regression. Typical loop: scan_page → edit → diff_scan(baselineId=<that scan id>, url=<same url>) → confirm new[] is empty.',
+      description: 'Compare two scans of the same page and report what changed: `fixed[]` (in the baseline, gone now), `new[]` (regressions — not in the baseline, present now), `remaining[]` (still there). Page-level complement to verify_fix (one element). Baseline is a scan_history id (`baselineId`, local installs) or a live scan of `baselineUrl`; current is `url` (scanned live now) or another history id (`currentId`). Live scans run a second time when they differ, and a difference that does not hold goes to `unstable[]`, so a changed page can take twice as long. Findings are matched by issue id (rule + element), so a changed class/id on a fixed element reads as fixed AND new — check `new[]` before calling it a regression. Typical loop: scan_page → edit → diff_scan(baselineId=<that scan id>, url=<same url>) → confirm new[] is empty. Both live sides take the same `cookies` / `interactions` as scan_page, because a page behind a login is otherwise compared with its sign-in screen. A cookie without `domain`/`url` is scoped to each side\'s own host.',
       inputSchema: {
         type: 'object' as const,
         properties: {
@@ -691,6 +781,10 @@ const ALL_TOOLS = [
           rootSelector: { type: 'string', description: 'CSS selector to limit live scans to (optional)' },
           viewport: { type: 'string', enum: ['desktop', 'tablet', 'mobile'], description: 'Viewport for live scans (default: desktop). Use the same viewport the baseline used.' },
           widgetView: { type: 'string', enum: ['source', 'applied'], description: 'Which DOM both live scans measure when the page embeds the WebAbility widget. "source" (default) blocks our widget; "applied" measures the visitor\'s patched view. Both sides must measure the same DOM — a source baseline against an applied current reports our widget\'s own patches as fixed/new, and the reply says so when the two sides disagree.' },
+          // Live sides take the same page setup as scan_page: a regression
+          // check on a page behind a login would otherwise measure the login.
+          ...COOKIES_PROPERTY,
+          ...INTERACTIONS_PROPERTY,
           ...OUTPUT_CONTROL_PROPERTIES,
         },
       },
@@ -757,7 +851,7 @@ const ALL_TOOLS = [
     },
     {
       name: 'flow_scan',
-      description: 'Scan a multi-page user journey. Walks startUrl plus the `autoNavigate` URLs sequentially (deterministic — one page fully rendered and scanned before the next), then returns ONE consolidated report with issues deduplicated across pages, each carrying the same fix payload as scan_page. Every requested URL gets an explicit outcome in `pages[]` (scanned / nav_failed / scan_failed / redirected_duplicate / duplicate_request / skipped_cap / blocked — bot-challenge, not a clean page / auth_redirect — storageState was given but the page is a sign-in page, session likely expired) — a page is never silently dropped. It only visits URLs: it does not click, type or log in. For pages behind a login, pass `storageState` (local MCP only), a session file saved after logging in once. Without `autoNavigate` it scans only startUrl, exactly like scan_page.',
+      description: 'Scan a multi-page user journey. Walks startUrl plus the `autoNavigate` URLs sequentially (deterministic — one page fully rendered and scanned before the next), then returns ONE consolidated report with issues deduplicated across pages, each carrying the same fix payload as scan_page. Every requested URL gets an explicit outcome in `pages[]` (scanned / nav_failed / scan_failed / redirected_duplicate / duplicate_request / skipped_cap / blocked — bot-challenge, not a clean page / auth_redirect — a session was given but the page is a sign-in page, session likely expired) — a page is never silently dropped. It visits URLs; it does not click links. To get past a login or a consent wall, pass `cookies` (both transports) or `storageState` (local MCP only), and `interactions` to click/fill once on startUrl before the journey is measured — those steps run on the first page only, and the session they create carries through the rest. Without `autoNavigate` it scans only startUrl, exactly like scan_page.',
       inputSchema: {
         type: 'object' as const,
         properties: {
@@ -765,6 +859,8 @@ const ALL_TOOLS = [
           maxPages: { type: 'number', description: 'Max pages to scan (default 10; at most 10 on the hosted server)' },
           autoNavigate: { type: 'array', items: { type: 'string' }, description: 'The URLs to walk after startUrl, in order (the MCP server is headless and cannot discover a journey interactively). Omit or pass [] to scan only startUrl as a single page.' },
           sourceRoot: { type: 'string', description: 'Local project root (local installs only) for `sourceCandidates[]` on issues without a framework `source` pointer.' },
+          ...COOKIES_PROPERTY,
+          ...INTERACTIONS_PROPERTY,
           ...STORAGE_STATE_PROPERTY,
           ...OUTPUT_CONTROL_PROPERTIES,
           ...OFFSET_PROPERTY,
@@ -1036,15 +1132,41 @@ function withAppsAuth<T extends { name: string; description?: string; _meta?: Re
 /** Local-only recovery hint inside a tool description; stripped on hosted. */
 const SCAN_HISTORY_HINT = ' or use scan_history(id) for the full set'
 
+/** Tools that read or write a local path, or read the local scan log. */
+const LOCAL_FILE_TOOLS: ReadonlySet<string> = new Set(['find_source', 'scan_history', 'generate_report_pdf'])
+
+/**
+ * The tools this transport can actually offer, before any caller scope: the
+ * hosted server drops the ones that need a local file or the local history.
+ */
+function availableTools(opts: ServerOptions) {
+  const isLite = !opts.remote
+  return ALL_TOOLS.filter((tool) => {
+    if (!isLite && LOCAL_FILE_TOOLS.has(tool.name)) return false
+    if (opts.appsAuth && APPS_HIDDEN_TOOLS.has(tool.name)) return false
+    return true
+  })
+}
+
+/**
+ * Resolve the caller's requested surface. A bad value throws, and never falls
+ * back to "everything": on stdio that is a startup error, and over HTTP the
+ * request layer validates `?tools=` first and answers 400 with this message,
+ * so the preset list reaches the caller instead of a generic 500.
+ */
+function resolveToolset(opts: ServerOptions): ResolvedToolset {
+  const choice = parseToolset(opts.toolset)
+  if ('error' in choice) throw new Error(choice.error)
+  return choice
+}
+
 function handleListTools(opts: ServerOptions = {}) {
   const isLite = !opts.remote
-  const tools = ALL_TOOLS
-    .filter((tool) => {
-      // Hosted Full: no local-filesystem / local-history tools
-      if (!isLite && (tool.name === 'find_source' || tool.name === 'scan_history' || tool.name === 'generate_report_pdf')) return false
-      if (opts.appsAuth && APPS_HIDDEN_TOOLS.has(tool.name)) return false
-      return true
-    })
+  const surface = resolveToolset(opts)
+  const tools = availableTools(opts)
+    // DEV-1599: a named surface is omitted, so the tool list an agent pays for
+    // matches the job it was given.
+    .filter((tool) => toolsetAllows(surface, tool.name))
     .map((tool) => {
       // Lite: keep Full tools visible as free-with-account stubs (stronger upgrade discovery)
       if (isLite && FULL_ONLY_TOOLS.has(tool.name)) {
@@ -1268,6 +1390,14 @@ const dispatchTool = async (request: CallToolRequest, opts: ServerOptions = {}):
     }
   }
 
+  // DEV-1599: a hidden tool is refused before any handler runs. This has to sit
+  // above generate_report_pdf and scan_history: both are local-only and defined
+  // earlier, and a scoped session must not run what it cannot see.
+  const surface = resolveToolset(opts)
+  if (surface.tools && !surface.tools.has(name) && ALL_TOOLS.some((tool) => tool.name === name)) {
+    return toolError(toolsetRefusal(name, surface, Boolean(opts.remote)))
+  }
+
   if (name === 'generate_report_pdf') {
     // Local-only like find_source: the PDF is written to the caller's project
     // directory, which does not exist server-side.
@@ -1311,6 +1441,10 @@ const dispatchTool = async (request: CallToolRequest, opts: ServerOptions = {}):
   // browser or API work. These calls are in no rate-limit class.
   // Before the sign-in guard: a hidden tool must not prompt a sign-in first.
   if (opts.appsAuth && APPS_HIDDEN_TOOLS.has(name)) return toolError(`Unknown tool: ${name}`)
+
+  // Not "Unknown tool" — the tool exists, the caller chose a smaller surface
+  // (and a client can hold a list from before the reconnect). The refusal
+  // itself ran above, before the local-only handlers.
   if (opts.anonymous && ACCOUNT_TOOLS.has(name)) return accountRequired(name, opts)
 
   // Account tools call only our own API with the caller's token, so they run
@@ -1413,6 +1547,12 @@ const dispatchTool = async (request: CallToolRequest, opts: ServerOptions = {}):
     if (!url) return toolError('Error: url is required')
     let controls: OutputControls
     try { controls = parseOutputControls(args as Record<string, unknown>, { hosted: Boolean(opts.remote) }) } catch (e) { return toolError(`Error: ${(e as Error).message}`) }
+    // Page preparation (DEV-1598): same transport, both arguments. A bad
+    // argument is refused before a browser opens, with the entry that is wrong.
+    const cookieParse = parseCookies(args?.cookies, url)
+    if ('error' in cookieParse) return toolError(`Error: ${cookieParse.error}`)
+    const stepParse = parseInteractions(args?.interactions)
+    if ('error' in stepParse) return toolError(`Error: ${stepParse.error}`)
 
     try {
       const scanOptions: PageScanOptions = {
@@ -1422,6 +1562,8 @@ const dispatchTool = async (request: CallToolRequest, opts: ServerOptions = {}):
         // default source view, so a typo never silently measures a patched page.
         ...(args?.widgetView === 'applied' ? { widget: 'applied' as const } : {}),
         ...(storageState ? { storageState } : {}),
+        ...(cookieParse.cookies.length ? { cookies: cookieParse.cookies } : {}),
+        ...(stepParse.steps.length ? { interactions: stepParse.steps } : {}),
         // Hosted: the judge must finish inside the scan deadline (see judgeWithin).
         judge: opts.remote ? judgeWithin(judgeFor(opts), startedAt + (opts.scanPageDeadlineMs ?? HOSTED_CALL_DEADLINE_MS) - JUDGE_DEADLINE_MARGIN_MS) : judgeFor(opts),
       }
@@ -1440,10 +1582,14 @@ const dispatchTool = async (request: CallToolRequest, opts: ServerOptions = {}):
         throw err
       }
       const { result, pointers, framework } = scanned
+      // What the caller's own steps did to the page, before any finding: a
+      // failed step means the DOM is not the one asked for, and the result
+      // says so above the counts rather than leaving the caller to notice.
+      const setupLine = setupNote(scanned.setup ?? [], cookieParse.cookies.length)
       // Logged in, but the scan landed on a sign-in page: the session has
       // expired. Never report the login screen as the app.
-      if (storageState && isAuthWall(result.blocked)) {
-        return toolError(SESSION_EXPIRED_NOTE([`${url} → ${scanned.finalUrl ?? 'sign-in page'}`]))
+      if (isAuthWall(result.blocked) && (storageState || cookieParse.cookies.length)) {
+        return toolError(SESSION_EXPIRED_NOTE([`${url} → ${scanned.finalUrl ?? 'sign-in page'}`], storageState ? 'storageState' : 'cookies'))
       }
 
       // Blocked / bot-challenge guard — the target served a Cloudflare/Akamai/
@@ -1475,7 +1621,8 @@ const dispatchTool = async (request: CallToolRequest, opts: ServerOptions = {}):
                 ` This is NOT a clean result — do not report the page as accessible or issue-free.` +
                 (b.vendor ? ` Detected vendor: ${b.vendor}.` : '') +
                 (typeof b.status === 'number' ? ` HTTP ${b.status}.` : '') +
-                tunnelBlockHint(url, b.status),
+                tunnelBlockHint(url, b.status) +
+                (setupLine ? ` ${setupLine}` : ''),
             },
             { type: 'text', text: '```json\n' + JSON.stringify(blockedPayload, null, 2) + '\n```' },
           ],
@@ -1573,6 +1720,10 @@ const dispatchTool = async (request: CallToolRequest, opts: ServerOptions = {}):
         ...(result.judged?.length ? { judged: result.judged } : {}),
         // Invariant P gate metric (bar 0): findings / page changes our own tooling caused.
         internal_bugs: result.internal_bugs ?? [],
+        // What ran before the scan (DEV-1598), one line per step. Present only
+        // when the caller asked for a step or sent cookies.
+        ...(scanned.setup?.length ? { setup: scanned.setup } : {}),
+        ...(cookieParse.cookies.length ? { cookiesApplied: cookieParse.cookies.length } : {}),
         ...(collapsedGroups > 0
           ? { counts: 'summary.* and issuesTotal count every element. issues[] holds issueEntries entries: an entry with `count` stands for that many elements of one rule with one fix (see `examples`, `expand`). issuesReturned counts entries.' }
           : {}),
@@ -1582,6 +1733,7 @@ const dispatchTool = async (request: CallToolRequest, opts: ServerOptions = {}):
         ? truncationNote({ remote: Boolean(opts.remote), cap: RESULT_CAP, returned: payload.issuesReturned, total: issueEntries, stratified: typeStratified })
         : '') + (nextOffset !== null ? ` More entries remain: pass offset: ${nextOffset} to read the next page.` : '')
       const summary =
+        setupLine +
         scanHeadline({ url, shown: shownSummary, ...(filtered ? { page: mergedSummary, filters: controlsList(controls) } : {}), issueEntries, collapsedGroups }) +
         widgetViewNote(result.widget) +
         note
@@ -1649,18 +1801,25 @@ const dispatchTool = async (request: CallToolRequest, opts: ServerOptions = {}):
     const selector = resolvedVf.selector as string
     const wcag = resolvedVf.wcag
     if (!url || !selector) return toolError('Error: url and selector are required')
+    // Page setup, same contract as scan_page: refuse a bad argument before a
+    // browser opens, and never echo a cookie value.
+    const cookieParse = parseCookies(args?.cookies, url)
+    if ('error' in cookieParse) return toolError(`Error: ${cookieParse.error}`)
+    const stepParse = parseInteractions(args?.interactions)
+    if ('error' in stepParse) return toolError(`Error: ${stepParse.error}`)
+    const vfSetup: InteractionOutcome[] = []
 
     // Refusals before any scan: an unknown rule id (matches nothing, so it would
     // read as VERIFIED), a criterion no engine can fail, a piercing selector.
     const isCriterion = (s: string) => /^\d+(\.\d+)*$/.test(s.trim())
     const normRule = (s: string) => s.trim().toLowerCase().replace(/-/g, '_')
-    const unverified = (reason: keyof typeof REASON_TEXT, text: string, opts2: { reasonText?: string; isError?: boolean } = {}) => {
+    const unverified = (reason: keyof typeof REASON_TEXT, text: string, opts2: { reasonText?: string; isError?: boolean; setup?: InteractionOutcome[] } = {}) => {
       const reasonText = opts2.reasonText ?? REASON_TEXT[reason]
       return {
         structuredContent: verifyCard({ url, selector, wcag, verified: false, reason, remainingCount: null, remainingIssues: [], at: new Date().toISOString() }),
         content: [
           { type: 'text', text },
-          { type: 'text', text: '```json\n' + JSON.stringify({ url, selector, ...(wcag ? { wcag } : {}), verified: false, reason, reasonText, remainingCount: null, remainingIssues: [] }, null, 2) + '\n```' },
+          { type: 'text', text: '```json\n' + JSON.stringify({ url, selector, ...(wcag ? { wcag } : {}), verified: false, reason, reasonText, remainingCount: null, remainingIssues: [], ...(opts2.setup?.length ? { setup: opts2.setup } : {}) }, null, 2) + '\n```' },
         ],
         ...(opts2.isError ? { isError: true } : {}),
       }
@@ -1684,9 +1843,39 @@ const dispatchTool = async (request: CallToolRequest, opts: ServerOptions = {}):
         browser: { headless: true, timeout: 30000 },
         judge: judgeFor(opts),
       }
+      // A fix behind a consent wall or a login cannot be verified on that
+      // wall: the caller's steps run once on the page we loaded, and their
+      // outcomes are reported next to the verdict.
+      const prepare = async (page: any, watch?: ReturnType<typeof watchDocumentStatus>) => {
+        if (stepParse.steps.length) vfSetup.push(...(await runInteractions(page as InteractionPage, stepParse.steps)))
+        return watch?.status()
+      }
+      const pageOptions: TunnelPageOptions = cookieParse.cookies.length ? { cookies: cookieParse.cookies } : {}
+      // The status of the document the steps reached, not the one they started
+      // from: a sign-in form that lands on a 404 is not a fixed page. Named
+      // callbacks, so each withTunnelPage call site stays one line and the
+      // browser-sites guard still reads its positional arguments.
+      const verifyOnTunnel = async (page: any) => {
+        const watch = watchDocumentStatus(page)
+        const status = await prepare(page, watch)
+        try {
+          return await scan(page, { ...verifyOptions, ...(status !== undefined ? { mainStatus: status } : {}) } as any)
+        } finally {
+          watch?.stop()
+        }
+      }
+      const verifyOnDirect = async (page: any, status?: number) => {
+        const watch = watchDocumentStatus(page)
+        const after = await prepare(page, watch)
+        try {
+          return await scan(page, { ...verifyOptions, mainStatus: after ?? status } as any)
+        } finally {
+          watch?.stop()
+        }
+      }
       const result = tunnel
-        ? await withTunnelPage(url, tunnel, VIEWPORT_FOR_TUNNEL(args?.viewport as any), (page) => scan(page, verifyOptions), !!opts.remote)
-        : await withTunnelPage(url, null, VIEWPORT_SIZES[(args?.viewport as keyof typeof VIEWPORT_SIZES) || 'desktop'] ?? VIEWPORT_SIZES.desktop, (page, status) => scan(page, { ...verifyOptions, mainStatus: status } as any), !!opts.remote)
+        ? await withTunnelPage(url, tunnel, VIEWPORT_FOR_TUNNEL(args?.viewport as any), verifyOnTunnel, !!opts.remote, pageOptions)
+        : await withTunnelPage(url, null, VIEWPORT_SIZES[(args?.viewport as keyof typeof VIEWPORT_SIZES) || 'desktop'] ?? VIEWPORT_SIZES.desktop, verifyOnDirect, !!opts.remote, pageOptions)
 
       // A blocked page was NOT scanned — reporting it as "fixed" would be a lie
       // that ships a regression to production. Verification must fail closed.
@@ -1704,6 +1893,20 @@ const dispatchTool = async (request: CallToolRequest, opts: ServerOptions = {}):
           ],
           isError: true,
         }
+      }
+
+      // A requested step that failed means the element may not have been the
+      // one on screen: a panel that never opened hides its contents, and a
+      // hidden element produces no finding — it also stops the selector from
+      // matching, so this must be decided BEFORE scopeWarning. "verified: true"
+      // here is a false pass on exactly the case the caller asked about.
+      const failedSetupStep = vfSetup.find((o) => !o.ok)
+      if (failedSetupStep) {
+        return unverified(
+          'setup-failed',
+          `UNVERIFIED: ${failedSetupStep.step} failed (${failedSetupStep.error}), so \`${selector}\` at ${url} may not have been the element on screen. The scan of the page as it was left found nothing to report — that is not proof the fix worked. Fix the selector or the page, then retry.`,
+          { setup: vfSetup },
+        )
       }
 
       // A selector that matches nothing (or cannot be parsed) verified
@@ -1770,11 +1973,16 @@ const dispatchTool = async (request: CallToolRequest, opts: ServerOptions = {}):
         verified: resolved,
         remainingCount: remaining.length,
         remainingIssues: evidence,
+        ...(vfSetup.length ? { setup: vfSetup } : {}),
+        ...(cookieParse.cookies.length ? { cookiesApplied: cookieParse.cookies.length } : {}),
       }
 
-      const text = resolved
+      // A failed setup step means the element may not have been on screen at
+      // all, so it goes above the verdict rather than into a footnote.
+      const setupLine = setupNote(vfSetup, cookieParse.cookies.length)
+      const text = (setupLine ? setupLine + '\n' : '') + (resolved
         ? `VERIFIED: no ${wcag ? `${wcag} ` : ''}violation remains on \`${selector}\` at ${url}.`
-        : `NOT RESOLVED: ${remaining.length} ${wcag ? `${wcag} ` : ''}violation(s) still present on \`${selector}\` at ${url}. The fix did not clear them — see remainingIssues[] for what remains.`
+        : `NOT RESOLVED: ${remaining.length} ${wcag ? `${wcag} ` : ''}violation(s) still present on \`${selector}\` at ${url}. The fix did not clear them — see remainingIssues[] for what remains.`)
 
       return {
         structuredContent: verifyCard({ url, selector, wcag, verified: resolved, remainingCount: remaining.length, remainingIssues: evidence, at: new Date().toISOString() }),
@@ -1800,11 +2008,25 @@ const dispatchTool = async (request: CallToolRequest, opts: ServerOptions = {}):
     }
     let diffControls: OutputControls
     try { diffControls = parseOutputControls(args as Record<string, unknown>, { hosted: Boolean(opts.remote) }) } catch (e) { return toolError(`Error: ${(e as Error).message}`) }
+    // Page setup for the live sides (DEV-1598). Parsed once, applied to both —
+    // a baseline measured signed-out against a signed-in current reads as a
+    // page full of new findings.
+    const diffCookieUrl = url ?? baselineUrl ?? ''
+    const diffCookieParse = parseCookies(args?.cookies, diffCookieUrl)
+    if ('error' in diffCookieParse) return toolError(`Error: ${diffCookieParse.error}`)
+    const diffStepParse = parseInteractions(args?.interactions)
+    if ('error' in diffStepParse) return toolError(`Error: ${diffStepParse.error}`)
+    const diffSetup: InteractionOutcome[] = []
 
     type Projected = ReturnType<typeof enrichIssue> & { id: string; impact?: string }
     /** Which DOM a side measured. Absent on archives written before the field existed. */
     type SideWidget = { view: 'source' | 'applied' | 'unknown'; mode: 'blocked' | 'applied' | 'none'; blocked: number; visitorVerified: boolean } | undefined
     const live = async (target: string, signal?: AbortSignal): Promise<{ issues: Projected[]; blocked?: unknown; widget?: SideWidget }> => {
+      // Cookies without an explicit domain are scoped to the URL they were
+      // resolved against, so resolve them per side: an authenticated
+      // staging-versus-production comparison must not send production's
+      // cookie to staging and read the sign-in screen as a regression.
+      const sideCookies = parseCookies(args?.cookies, target)
       const scanOptions: PageScanOptions = {
         rootSelector: args?.rootSelector as string | undefined,
         level: scanLevel(diffControls),
@@ -1815,9 +2037,14 @@ const dispatchTool = async (request: CallToolRequest, opts: ServerOptions = {}):
         // "time left" cap would judge the current side less than the baseline
         // and skew fixed/new. If the judge overruns, the deadline message wins.
         judge: judgeFor(opts),
+        ...('error' in sideCookies ? {} : sideCookies.cookies.length ? { cookies: sideCookies.cookies } : {}),
+        ...(diffStepParse.steps.length ? { interactions: diffStepParse.steps } : {}),
       }
       const t = tunnelTargetFor(target, (args as any)?.tunnel_secret)
-      const { result, pointers } = await scanPageOnEngine(target, t, args?.viewport, scanOptions, Boolean(opts.remote), signal, opts.openSession)
+      const { result, pointers, setup } = await scanPageOnEngine(target, t, args?.viewport, scanOptions, Boolean(opts.remote), signal, opts.openSession)
+      // Steps run per live side, so report the union: a step that failed on
+      // either side means one of the two DOMs is not the one asked for.
+      if (setup?.length) diffSetup.push(...setup)
       if (result.blocked) return { issues: [], blocked: result.blocked, widget: result.widget }
       const project = (i: any): Projected => enrichIssue({ id: i.id, impact: i.impact, wcag: i.wcag, type: i.type, message: i.message, selector: i.selector, html: i.html?.slice(0, 400), fix: i.fix, ...(pointers[i.selector] ? { source: pointers[i.selector] } : {}) })
       return { issues: mergeSameElement(result.issues.map(project)), widget: result.widget }
@@ -1979,9 +2206,12 @@ const dispatchTool = async (request: CallToolRequest, opts: ServerOptions = {}):
         : `REGRESSIONS: ${issues.added.length} new issue(s) not in the baseline — see new[]. Also ${issues.gone.length} fixed, ${issues.kept.length} remaining (${baseline.issues.length} → ${current.issues.length}).`
       const loadNote = unstable.length ? ` ${unstable.length} finding(s) appeared on only one load and are not counted, see unstable[].` : ''
       const idNote = issues.added.length && issues.gone.length ? ' If you changed a fixed element\'s class/id, it appears in BOTH fixed[] and new[] — compare selectors before calling it a regression.' : ''
+      // Page setup (DEV-1598) goes above the verdict: if a step failed, one of
+      // the two sides is not the page the caller meant to compare.
+      const diffSetupLine = setupNote(diffSetup, diffCookieParse.cookies.length)
       return {
         content: [
-          { type: 'text', text: verdict + viewWarning + loadNote + idNote + (isFiltered(diffControls) ? describeControls(diffControls) : '') + (payload.truncated ? ` Lists capped at ${CAP} (severity-sorted).` : '') },
+          { type: 'text', text: (diffSetupLine ? diffSetupLine + '\n' : '') + verdict + viewWarning + loadNote + idNote + (isFiltered(diffControls) ? describeControls(diffControls) : '') + (payload.truncated ? ` Lists capped at ${CAP} (severity-sorted).` : '') },
           renderFindings(diffControls, payload, [{ title: 'New (regressions)', items: payload.new }, { title: 'Unstable (one load only)', items: payload.unstable }, { title: 'Fixed', items: payload.fixed }, { title: 'Remaining', items: payload.remaining }]),
         ],
       }
@@ -2106,6 +2336,12 @@ const dispatchTool = async (request: CallToolRequest, opts: ServerOptions = {}):
     if (!startUrl) return toolError('Error: startUrl is required')
     const maxPages = flowScanMaxPages(args?.maxPages, !!opts.remote)
     const autoNav = (args?.autoNavigate as string[]) || []
+    // Page preparation (DEV-1598). Cookies ride on the context; the steps run
+    // once on the first page, and the session they leave carries the journey.
+    const flowCookieParse = parseCookies(args?.cookies, startUrl)
+    if ('error' in flowCookieParse) return toolError(`Error: ${flowCookieParse.error}`)
+    const flowStepParse = parseInteractions(args?.interactions)
+    if ('error' in flowStepParse) return toolError(`Error: ${flowStepParse.error}`)
 
     if (autoNav.length === 0) {
       // No journey given. Agents call flow_scan with only a startUrl (109 of
@@ -2149,10 +2385,15 @@ const dispatchTool = async (request: CallToolRequest, opts: ServerOptions = {}):
 
     try {
       const flowContext = { viewport: { width: 1280, height: 720 }, ...(storageState ? { storageState } : {}) }
+      const flowSetup: InteractionOutcome[] = []
+      let flowSetupPending = flowStepParse.steps.length > 0
       const session = await openSession({
         remote: opts.remote,
         contextOptions: flowContext,
-        setupContext: (context) => (opts.remote ? installSsrfRoute(context, tunnel) : undefined),
+        setupContext: async (context) => {
+          if (flowCookieParse.cookies.length) await context.addCookies(flowCookieParse.cookies)
+          await (opts.remote ? installSsrfRoute(context, tunnel) : undefined)
+        },
       })
       // goto() may swap in a fresh page (HTTP/2 fallback), so re-read after it.
       let page = session.page
@@ -2190,6 +2431,20 @@ const dispatchTool = async (request: CallToolRequest, opts: ServerOptions = {}):
             continue
           }
 
+          // The caller's steps, once, before the first page is measured.
+          if (flowSetupPending) {
+            flowSetupPending = false
+            // A step can navigate, and the document it lands on is the one the
+            // journey continues from. The status above describes the page the
+            // steps started on, so a 200 click onto a plain 404 would scan as a
+            // clean page and a 401 form submit onto 200 would stay blocked.
+            const watch = watchDocumentStatus(page)
+            flowSetup.push(...(await runInteractions(page, flowStepParse.steps)))
+            const afterSteps = watch?.status()
+            watch?.stop()
+            if (afterSteps !== undefined) mainStatus = afterSteps
+          }
+
           const finalUrl = page.url()
           if (scannedFinalUrls.has(finalUrl)) {
             outcomes.push({ requested: target, status: 'redirected_duplicate', finalUrl, reason: `resolved to ${finalUrl}, which was already scanned` })
@@ -2208,7 +2463,7 @@ const dispatchTool = async (request: CallToolRequest, opts: ServerOptions = {}):
             const settledUrl = (() => { try { return page.url() as string } catch { return finalUrl } })()
             const late = r.blocked ? null : await lateAuthWall(page, target, finalUrl)
             if (late) r.blocked = { reason: late.reason, signal: 'auth-wall:late-redirect' }
-            if (r.blocked && isAuthWall(r.blocked) && storageState) {
+            if (r.blocked && isAuthWall(r.blocked) && (storageState || flowCookieParse.cookies.length)) {
               outcomes.push({ requested: target, status: 'auth_redirect', finalUrl: settledUrl, reason: `landed on a sign-in page at ${settledUrl}: session likely expired` })
             } else if (r.blocked) {
               outcomes.push({ requested: target, status: 'blocked', finalUrl, reason: isAuthWall(r.blocked) ? r.blocked.reason + authWallHint(Boolean(opts.remote)) : r.blocked.reason })
@@ -2224,7 +2479,7 @@ const dispatchTool = async (request: CallToolRequest, opts: ServerOptions = {}):
             // refuses the mixed document. Say why, not just "scan failed".
             const late = await lateAuthWall(page, target, finalUrl)
             if (late) {
-              outcomes.push(storageState
+              outcomes.push(storageState || flowCookieParse.cookies.length
                 ? { requested: target, status: 'auth_redirect', finalUrl: late.finalUrl, reason: `landed on a sign-in page at ${late.finalUrl}: session likely expired` }
                 : { requested: target, status: 'blocked', finalUrl, reason: late.reason + authWallHint(Boolean(opts.remote)) })
             } else {
@@ -2298,6 +2553,8 @@ const dispatchTool = async (request: CallToolRequest, opts: ServerOptions = {}):
 
       const payload = {
         startUrl,
+        ...(flowSetup.length ? { setup: flowSetup } : {}),
+        ...(flowCookieParse.cookies.length ? { cookiesApplied: flowCookieParse.cookies.length } : {}),
         pagesRequested: requested.length,
         pagesScanned: scannedPages.length,
         pages: outcomes.map((o) => ({
@@ -2366,8 +2623,13 @@ const dispatchTool = async (request: CallToolRequest, opts: ServerOptions = {}):
           {
             type: 'text',
             text:
-              (authRedirects.length > 0 ? SESSION_EXPIRED_NOTE(authRedirects.map((o) => o.requested)) + '\n\n' : '') +
+              (authRedirects.length > 0
+                ? SESSION_EXPIRED_NOTE(authRedirects.map((o) => o.requested), storageState ? 'storageState' : 'cookies') + '\n\n'
+                : '') +
               `# Flow Scan Report\n\n` +
+              (setupNote(flowSetup, flowCookieParse.cookies.length)
+                ? setupNote(flowSetup, flowCookieParse.cookies.length) + ' (on the first page only; the rest of the journey reused that session)\n'
+                : '') +
               `Pages requested: ${requested.length}\n` +
               `Pages scanned: ${scannedPages.length}\n` +
               (droppedPages.length > 0 ? `Pages dropped: ${droppedPages.length} (see below)\n` : '') +
@@ -3230,10 +3492,14 @@ function keepAnalyticsArgsOptional(server: Server): void {
 }
 
 export function createServer(opts: ServerOptions = {}) {
+  // A bad scope is a config error, not a per-call one: refuse to start rather
+  // than answer every tools/list with a 500 or, worse, the full catalog.
+  const chosen = parseToolset(opts.toolset)
+  if ('error' in chosen) throw new Error(chosen.error)
   const isLite = !opts.remote
   const server = new Server(
     { name: isLite ? 'webability-lite' : 'webability', version: MCP_VERSION },
-    { capabilities: { tools: {}, resources: {}, extensions: cardExtension() }, instructions: buildInstructions(isLite, opts.appsAuth === true) },
+    { capabilities: { tools: {}, resources: {}, extensions: cardExtension() }, instructions: buildInstructions(isLite, opts.appsAuth === true) + surfaceNote(isLite, opts.appsAuth === true, opts.toolset) },
   )
   server.setRequestHandler(ListToolsRequestSchema, () => handleListTools(opts))
   server.setRequestHandler(ListResourcesRequestSchema, () => ({ resources: [cardResource()] }))

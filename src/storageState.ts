@@ -4,7 +4,8 @@
  * real browser (`webability flow <url> --save-storage-state auth.json`).
  *
  * Local (stdio) only. The hosted server refuses the argument on key presence,
- * before anything is read, so it never takes a path, cookies or headers.
+ * before anything is read, so it never takes a path or a file. Inline
+ * `cookies` (pageSetup.ts) is the hosted answer to the same problem.
  * Design: docs/logged-in-scanning.md.
  */
 import { readFileSync } from 'node:fs'
@@ -31,7 +32,7 @@ export const STORAGE_STATE_PROPERTY = {
 export function storageStateRefusal(tool: string, args: Record<string, unknown> | undefined, remote: boolean): string | null {
   if (!args || !Object.prototype.hasOwnProperty.call(args, 'storageState')) return null
   if (remote) {
-    return 'storageState is refused on the hosted MCP server: it never takes cookies, sessions or files. Logged-in scans run only in the local MCP (`npx -y @webability/mcp`), where the session file stays on your machine.'
+    return 'storageState is refused on the hosted MCP server: it takes no file paths. Pass `cookies` ([{name, value}]) instead — they travel with this call and are not stored. `storageState` (cookies AND localStorage in one file) is a local MCP feature: run the local server with `npx -y @webability/mcp`.'
   }
   if (!STORAGE_STATE_TOOLS.has(tool)) {
     return `${tool} does not take storageState, so it would scan logged out. Use scan_page or flow_scan for pages behind a login.`
@@ -77,12 +78,12 @@ export function isAuthWall(blocked: { signal?: string } | undefined | null): boo
 /** Appended to core's "landed on a sign-in page" reason when no session was given. */
 export function authWallHint(remote: boolean): string {
   return remote
-    ? ' To scan pages behind a login, run the local MCP (`npx -y @webability/mcp`) and pass `storageState`, a session file saved after logging in once.'
-    : ' To scan pages behind a login, pass `storageState`: a session file saved after logging in once (`npx @webability/cli flow <login-url> --save-storage-state auth.json`).'
+    ? ' To scan pages behind a login, pass `cookies` ([{name, value}] from a signed-in browser) and, to submit the form, `interactions`. The local MCP (`npx -y @webability/mcp`) also takes `storageState`, a session file saved after logging in once.'
+    : ' To scan pages behind a login, pass `cookies` ([{name, value}] from a signed-in browser) or `storageState` (a session file saved after logging in once: `npx @webability/cli flow <login-url> --save-storage-state auth.json`), and `interactions` to submit the sign-in form.'
 }
 
-export const SESSION_EXPIRED_NOTE = (urls: string[]) =>
-  `Warning: ${urls.length} page(s) landed on a sign-in page while using storageState — the session has likely expired (or this account cannot open the page). They were NOT scanned as the app: ${urls.join(', ')}. Log in again with \`npx @webability/cli flow <login-url> --save-storage-state <file>\` and retry.`
+export const SESSION_EXPIRED_NOTE = (urls: string[], source: 'storageState' | 'cookies' = 'storageState') =>
+  `Warning: ${urls.length} page(s) landed on a sign-in page while using ${source} — the session has likely expired (or this account cannot open the page). They were NOT scanned as the app: ${urls.join(', ')}. ${source === 'cookies' ? 'Take the cookies from a browser that is signed in now, and retry' : 'Log in again with \`npx @webability/cli flow <login-url> --save-storage-state <file>\` and retry'}.`
 
 /**
  * An app with a stale session often renders its shell, then bounces to the

@@ -34,6 +34,7 @@ import { SERVER_CARD_PATH, getServerCard } from './serverCard.js'
 import { BodyTooLargeError, MCP_MAX_BODY_BYTES, declaredTooLarge, readBodyCapped } from './bodyLimit.js'
 import { setSecurityHeaders } from './securityHeaders.js'
 import { TOKEN_TTL_MS, validatedTokens as tokenCache } from './tokenCache.js'
+import { TOOLSET_PARAM, parseToolset } from './toolset.js'
 import { checkToken, type TokenCheck } from './tokenCheck.js'
 
 const PORT = Number(process.env.PORT || 8080)
@@ -301,6 +302,18 @@ const httpServer = createHttpServer(async (req, res) => {
     return
   }
   const mcpPath = url.pathname
+  // Scoped tool surface (DEV-1599): /mcp?tools=scan. Read per request, so two
+  // sessions on one deploy can ask for different surfaces. Validated here: the
+  // throw from createServer is caught by the request handler and becomes a
+  // generic 500, which would swallow the preset list the error carries.
+  const toolset = url.searchParams.get(TOOLSET_PARAM) ?? undefined
+  if (toolset) {
+    const choice = parseToolset(toolset)
+    if ('error' in choice) {
+      sendJson(res, 400, { error: 'invalid_toolset', message: choice.error })
+      return
+    }
+  }
 
   // Refuse an oversized body before the token check and before reading it
   // (#199). A chunked body has no Content-Length: readJsonBody counts it.
@@ -508,6 +521,7 @@ const httpServer = createHttpServer(async (req, res) => {
       anonymous,
       operator,
       appsAuth: appsPath,
+      ...(toolset ? { toolset } : {}),
       // A scan_html cut at its deadline is a tool error in a 200 response — the
       // right status for a tool that failed, and no place for a header that
       // tells the caller when to come back. Set it here, while the response is
