@@ -13,7 +13,7 @@
  * 4. A stale call for a hidden tool gets a sentence, not "Unknown tool".
  * 5. The CLI's `--tools` list and this one cannot drift apart.
  */
-import { mkdtempSync, readFileSync, rmSync } from 'node:fs'
+import { existsSync, mkdtempSync, readFileSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -38,6 +38,15 @@ import { SERVER_CARD_PATH } from '../src/serverCard.ts'
 import { TOOLSET_ENV, TOOLSET_NAMES, TOOLSET_PARAM, TOOLSETS, parseToolset, sameToolset, toolsetTools } from '../src/toolset.ts'
 
 const MCP_SRC = dirname(dirname(fileURLToPath(import.meta.url)))
+/**
+ * The CLI source this file reads for the drift checks. In the monorepo it is
+ * `../cli` from `mcp/`; the published mirror puts `mcp/` at its own root and
+ * carries a copy at `cli/` (scripts/build-mirror.mjs), because a preset list
+ * that drifts from the CLI is exactly what a published package must not ship.
+ * Reading only the monorepo path made both checks ENOENT in the mirror build,
+ * which failed Publish and left npm a release behind.
+ */
+const CLI_ROOT = [join(MCP_SRC, '..', 'cli'), join(MCP_SRC, 'cli')].find((p) => existsSync(p))
 // generate_report_pdf writes its PDF into the working directory, and the audit
 // preset keeps it. Run in the temp home so a test run never dirties the repo.
 const ORIGINAL_CWD = process.cwd()
@@ -180,8 +189,9 @@ test('every preset keeps the tools its own shipped skill tells the agent to call
   // `mcp install --tools audit` still writes every skill, so a preset that
   // hides a tool its skill names hands the agent a refusal mid-task. Parse the
   // skills and compare, instead of trusting two lists to stay in step.
+  assert.ok(CLI_ROOT, 'the cli source must be beside mcp/ or inside it')
   const catalog = new Set((await listed({})).names)
-  const skills = join(MCP_SRC, '..', 'cli', 'skills')
+  const skills = join(CLI_ROOT, 'skills')
   const pairs: Array<[string, string]> = [
     ['webability-fix', 'fix'],
     ['webability-audit', 'audit'],
@@ -285,7 +295,8 @@ test('the hosted surface never offers a local-file tool, scoped or not', async (
 test("the CLI's --tools list is the same list as this server's", () => {
   // Two packages, no shared dependency: mcp does not depend on cli. Read the
   // constant out of the source rather than trusting a comment.
-  const src = readFileSync(join(MCP_SRC, '..', 'cli', 'src', 'mcp-install.ts'), 'utf8')
+  assert.ok(CLI_ROOT, 'the cli source must be beside mcp/ or inside it')
+  const src = readFileSync(join(CLI_ROOT, 'src', 'mcp-install.ts'), 'utf8')
   const line = src.match(/export const TOOLSET_PRESETS = \[([^\]]*)\]/)?.[1]
   assert.ok(line, 'TOOLSET_PRESETS must exist in cli/src/mcp-install.ts')
   const cliNames = [...line.matchAll(/'([a-z]+)'/g)].map((m) => m[1])
