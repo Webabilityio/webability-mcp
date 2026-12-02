@@ -17,7 +17,7 @@
     "dev": "tsx src/index.ts",
     "dev:http": "tsx src/http.ts",
     "start:http": "node dist/http.js",
-    "typecheck": "tsc --noEmit",
+    "typecheck": "tsc --noEmit -p tsconfig.typecheck.json",
     "clean": "rm -rf dist",
     "test": "tsx --test test/*.test.ts"
   },

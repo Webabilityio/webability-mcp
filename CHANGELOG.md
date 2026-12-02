@@ -1,0 +1,57 @@
+# Changelog
+
+All notable changes to `@webability/mcp`. Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
+Versioning: [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
+
+Published from the public mirror `snayyar00/webability-mcp` (npm Trusted
+Publishing needs `repository.url` to match the publishing repo), not from the
+private monorepo — so a release here is: bump `package.json` + `server.json` in
+this tree, mirror, then publish. See `docs/releases/2026-11-30-tool-output-contract.md`.
+
+## [Unreleased] — recommended 1.12.0 (minor)
+
+### Added
+
+- **`outputSchema` on the tools whose result is an object**, so a validating host
+  can check what an agent branches on: `scan_page`, `verify_fix`, `diff_scan`,
+  `flow_scan`, `start_audit`, `get_audit`. The schema is derived from the handler
+  that emits the result, not from the description prose (`src/toolOutputs.ts`).
+  Each is a union of the success shape and the `{error}` shape every failure and
+  every "nothing ran" answer carries, because a schema'd tool may never answer
+  without `structuredContent`.
+- **`structuredContent` on `diff_scan`**: `{baseline, current, widget, summary,
+  fixed[], new[], remaining[], unstable[], unconfirmed, truncated}` — the same
+  object the verdict sentence is rendered from. A caller no longer has to parse
+  "REGRESSIONS: 2 new issue(s)…" to learn whether `new[]` is empty.
+- **`structuredContent` on `flow_scan`**: `{kind: "flow", startUrl,
+  pagesRequested, pagesScanned, pages[], summary, pageSummary?, filters?,
+  truncated, offset, nextOffset, issues[], issueEntries, issuesTotal}`. The
+  single-page path (`autoNavigate` absent) still delegates to `scan_page` and
+  returns a scan card (`kind: "scan"`); both members are declared.
+- `kind: "flow"` on the `flow_scan` payload, so a client can tell the journey
+  shape from the delegated scan card without guessing from the fields.
+
+### Fixed
+
+- `start_audit` reports an error when the API returns no audit id. Before, the
+  reply read "Audit #undefined queued" and there was nothing to poll.
+- `get_audit` falls back to the requested id when the API omits `id`, and
+  reports `status: "unknown"` rather than dropping a required field.
+- An account tool called with no account answers a normal result (never
+  `isError`, so connector health views do not count it as a fault) that now also
+  carries `structuredContent.error.code: "auth_required"`. A validating host
+  requires the machine half on any schema'd tool.
+
+### Compatibility
+
+- Additive on the wire: no tool name or input property changed, no text block
+  lost a field, and no existing `structuredContent` field was removed. The
+  `flow_scan` report embeds its payload as JSON, so that block gains `kind`.
+  Existing clients that ignore `outputSchema` keep working; clients that validate
+  now check it.
+- The `{error}` member is also used by a non-error answer (`auth_required`), so a
+  consumer must read `error.code`, not `isError`, to learn "nothing ran".
+
+## [1.11.1]
+
+Previous published version. No changelog was kept before this file.

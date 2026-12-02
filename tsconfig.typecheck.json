@@ -1,0 +1,24 @@
+{
+  // `tsc --noEmit` for the package as we ship it.
+  //
+  // `@webability/core` is a workspace dependency, so TypeScript would normally
+  // resolve it through `node_modules/@webability/core` → the package directory →
+  // `dist/index.d.ts`. That indirection makes the gate depend on which checkout
+  // `node_modules` happens to link: a linked sibling with a stale `dist` fails
+  // this package's typecheck with an error that is not in this package's code
+  // (`cacheScope` did exactly that before this file existed).
+  //
+  // Pointing the mapping at the sibling's declaration entry keeps the check
+  // honest — it still compiles against the published types, not the source — and
+  // makes the result independent of node_modules layout. `turbo.json` runs
+  // `^build` before `typecheck`, so the declarations are always current.
+  "extends": "./tsconfig.json",
+  "compilerOptions": {
+    "paths": {
+      "@webability/core": ["../core/dist/index.d.ts"],
+      "@webability/core/dom": ["../core/dist/dom.d.ts"],
+      "@webability/core/engine": ["../core/dist/engine.d.ts"],
+      "@webability/core/playwright": ["../core/dist/playwright.d.ts"]
+    }
+  }
+}

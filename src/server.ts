@@ -27,6 +27,7 @@ import { errorHint, type ErrorHint } from './toolErrorHint.js'
 import { classifyToolError, describeTelemetryTarget, extractToolTelemetry, reportScanEvent, sanitizeTelemetryError } from './telemetry.js'
 import { analyticsIdentity, enablePostHogMcpAnalytics } from './posthog.js'
 import { MCP_VERSION } from './version.js'
+import { OUTPUT_SCHEMAS } from './toolOutputs.js'
 import { generateReportPdf, type PdfIssue } from './reportPdf.js'
 import { axeRuleFixMeta, enrichIssue, webabilityRuleFixMeta, FIXABILITY_TIERS, type Fixability } from './fixOps.js'
 import { IMPACT_RANK, INLINE_BUDGET, OFFSET_PROPERTY, OUTPUT_CONTROL_PROPERTIES, controlsList, describeControls, filterIssues, isFiltered, parseOutputControls, renderFindingsBlock, scanLevel, type OutputControls } from './outputControls.js'
@@ -719,6 +720,7 @@ const ALL_TOOLS = [
         },
         required: ['url'],
       },
+      outputSchema: OUTPUT_SCHEMAS.scan_page,
     },
     {
       name: 'verify_fix',
@@ -737,6 +739,7 @@ const ALL_TOOLS = [
         },
         required: ['url', 'selector'],
       },
+      outputSchema: OUTPUT_SCHEMAS.verify_fix,
     },
     {
       name: 'diff_scan',
@@ -758,6 +761,7 @@ const ALL_TOOLS = [
           ...OUTPUT_CONTROL_PROPERTIES,
         },
       },
+      outputSchema: OUTPUT_SCHEMAS.diff_scan,
     },
     {
       name: 'start_audit',
@@ -774,6 +778,7 @@ const ALL_TOOLS = [
         },
         required: ['url'],
       },
+      outputSchema: OUTPUT_SCHEMAS.start_audit,
     },
     {
       name: 'add_site',
@@ -818,6 +823,7 @@ const ALL_TOOLS = [
         },
         required: ['id'],
       },
+      outputSchema: OUTPUT_SCHEMAS.get_audit,
     },
     {
       name: 'flow_scan',
@@ -837,6 +843,7 @@ const ALL_TOOLS = [
         },
         required: ['startUrl'],
       },
+      outputSchema: OUTPUT_SCHEMAS.flow_scan,
     },
     {
       name: 'detect_framework',
@@ -1217,16 +1224,26 @@ const handleCallTool = async (request: CallToolRequest, opts: ServerOptions = {}
     throw err
   }
   const durationMs = Date.now() - started
-  if ((response as any)?.isError && !(response as any).structuredContent?.error) {
-    const text = (response as any).content?.find?.((c: any) => c?.type === 'text')?.text ?? ''
-    ;(response as any).structuredContent = {
-      ...((response as any).structuredContent ?? {}),
-      error: errorHint(toolName, request.params.arguments as Record<string, unknown> | undefined, text, errorHintByResponse.get(response as object)),
-    }
-  }
   const firstText = Array.isArray((response as any)?.content)
     ? ((response as any).content.find((c: any) => c?.type === 'text')?.text ?? '')
     : ''
+  if ((response as any)?.isError && !(response as any).structuredContent?.error) {
+    ;(response as any).structuredContent = {
+      ...((response as any).structuredContent ?? {}),
+      error: errorHint(toolName, request.params.arguments as Record<string, unknown> | undefined, firstText, errorHintByResponse.get(response as object)),
+    }
+  }
+  // A tool that advertises an outputSchema may never answer without
+  // structuredContent: a validating host treats a success result with none as a
+  // protocol error ("has an output schema but did not return structured
+  // content"). The one such answer is an account tool with no account, which is
+  // deliberately NOT isError (connector health views count an error as a fault)
+  // but did nothing — so the machine half says exactly that.
+  if (!(response as any)?.isError && !(response as any)?.structuredContent && OUTPUT_SCHEMAS[toolName]) {
+    ;(response as any).structuredContent = {
+      error: errorHint(toolName, request.params.arguments as Record<string, unknown> | undefined, firstText, errorCodeByResponse.get(response as object) ? { code: errorCodeByResponse.get(response as object) } : undefined),
+    }
+  }
   // isError is the tool's own verdict; the text match stays for older
   // handlers that return a failure without setting it.
   const authCode = errorCodeByResponse.get(response as object)
@@ -2226,6 +2243,10 @@ const dispatchTool = async (request: CallToolRequest, opts: ServerOptions = {}):
         .filter(Boolean)
         .join(' ')
       return {
+        // The payload the verdict sentence is rendered from, as data: a caller
+        // that branches on `new[]` must not have to parse the prose. The schema
+        // advertised by tools/list is derived from this object (toolOutputs.ts).
+        structuredContent: payload,
         content: [
           { type: 'text', text: (diffSetupLine ? diffSetupLine + '\n' : '') + verdict + viewWarning + loadNote + idNote + (isFiltered(diffControls) ? describeControls(diffControls) : '') + (payload.truncated ? ` Lists capped at ${CAP} (severity-sorted).` : '') },
           renderFindings(diffControls, payload, [{ title: 'New (regressions)', items: payload.new }, { title: 'Unstable (one load only)', items: payload.unstable }, { title: 'Fixed', items: payload.fixed }, { title: 'Remaining', items: payload.remaining }]),
@@ -2279,15 +2300,26 @@ const dispatchTool = async (request: CallToolRequest, opts: ServerOptions = {}):
       if (!res.ok) {
         return toolError(`start_audit failed (${res.status}): ${await res.text()}`)
       }
-      const data = (await res.json()) as { id: number; status: string; includeAgent?: boolean; expiresAt?: string }
+      const data = (await res.json()) as { id?: unknown; status?: unknown; includeAgent?: boolean; expiresAt?: unknown }
+      // The id is the only handle the caller gets back, and `get_audit` takes it
+      // as a number, so a numeric string from the API is coerced here rather than
+      // emitted as a card that fails the advertised schema. No id at all means
+      // there is nothing to poll — say so instead of "Audit #undefined queued".
+      const auditId = typeof data.id === 'number'
+        ? data.id
+        : typeof data.id === 'string' && /^\d+$/.test(data.id.trim()) ? Number(data.id) : NaN
+      if (!Number.isFinite(auditId)) {
+        return toolError(`start_audit accepted ${url} but the API returned no audit id (status ${typeof data.status === 'string' ? data.status : 'unknown'}), so there is nothing to poll. Retry once; if it repeats, report this to support with the URL and the time.`)
+      }
+      const status = typeof data.status === 'string' ? data.status : 'unknown'
       return {
-        structuredContent: auditHints(data),
+        structuredContent: auditHints({ id: auditId, status, ...(typeof data.expiresAt === 'string' ? { expiresAt: data.expiresAt } : {}) }),
         content: [
           {
             type: 'text',
-            text: `Audit #${data.id} queued for ${url}${data.includeAgent ? ' (with agent pass)' : ''}. The pipeline runs server-side — poll \`get_audit\` with id ${data.id} every ~15s for progress and download URLs. The audit has its own dashboard page for a human: ${auditDashboardUrl(data.id)}`,
+            text: `Audit #${auditId} queued for ${url}${data.includeAgent ? ' (with agent pass)' : ''}. The pipeline runs server-side — poll \`get_audit\` with id ${auditId} every ~15s for progress and download URLs. The audit has its own dashboard page for a human: ${auditDashboardUrl(auditId)}`,
           },
-          { type: 'text', text: '```json\n' + JSON.stringify(data, null, 2) + '\n```' },
+          { type: 'text', text: '```json\n' + JSON.stringify({ ...data, id: auditId, status }, null, 2) + '\n```' },
         ],
       }
     } catch (err) {
@@ -2339,7 +2371,15 @@ const dispatchTool = async (request: CallToolRequest, opts: ServerOptions = {}):
       } else {
         text = `Audit #${data.id} for ${data.url} — ${data.status}${data.currentStep ? ` (at ${data.currentStep})` : ''}. Steps: ${steps}. Poll again in ~15s.\n\nDashboard page: ${auditDashboardUrl(data.id)}`
       }
-      return { structuredContent: auditHints(data), content: [{ type: 'text', text }, { type: 'text', text: '```json\n' + JSON.stringify(data, null, 2) + '\n```' }] }
+      // The requested id is the fallback for the machine half: the status text
+      // already prints data.id, and an audit row without one must not turn the
+      // structured id into a missing field.
+      const hints = auditHints({
+        id: typeof data.id === 'number' ? data.id : id,
+        status: typeof data.status === 'string' ? data.status : 'unknown',
+        ...(typeof data.expiresAt === 'string' ? { expiresAt: data.expiresAt } : {}),
+      })
+      return { structuredContent: hints, content: [{ type: 'text', text }, { type: 'text', text: '```json\n' + JSON.stringify(data, null, 2) + '\n```' }] }
     } catch (err) {
       return toolError(`get_audit error: ${(err as Error).message}`)
     }
@@ -2568,6 +2608,7 @@ const dispatchTool = async (request: CallToolRequest, opts: ServerOptions = {}):
       const flowNextOffset = flowOffset + RESULT_CAP < collapsedIssues.list.length ? flowOffset + RESULT_CAP : null
 
       const payload = {
+        kind: 'flow' as const,
         startUrl,
         ...(flowSetup.length ? { setup: flowSetup } : {}),
         ...(flowCookieParse.cookies.length ? { cookiesApplied: flowCookieParse.cookies.length } : {}),
@@ -2635,6 +2676,10 @@ const dispatchTool = async (request: CallToolRequest, opts: ServerOptions = {}):
       const showReadable =
         findingsBlock.text.startsWith('```json') && (flowControls.formatExplicit || findingsBlock.text.length + readableList.length <= INLINE_BUDGET)
       const response = {
+        // Same object the report text is rendered from. The single-page path
+        // above returns a scan card instead (kind "scan") — the advertised
+        // schema declares both members of that union.
+        structuredContent: payload,
         content: [
           {
             type: 'text',
