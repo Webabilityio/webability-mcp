@@ -3,7 +3,7 @@
   "name": "io.github.snayyar00/webability",
   "description": "Free WCAG 2.2/ADA/508 accessibility MCP: scan, AI fixes, verify, vision audit, localhost tunnel",
   "repository": {
-    "url": "https://github.com/snayyar00/webability-mcp",
+    "url": "https://github.com/Webabilityio/webability-mcp",
     "source": "github"
   },
   "version": "1.12.0",

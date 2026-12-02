@@ -64,9 +64,9 @@
   "homepage": "https://www.webability.io/mcp",
   "repository": {
     "type": "git",
-    "url": "https://github.com/snayyar00/webability-mcp.git"
+    "url": "https://github.com/Webabilityio/webability-mcp.git"
   },
   "bugs": {
-    "url": "https://github.com/snayyar00/webability-mcp/issues"
+    "url": "https://github.com/Webabilityio/webability-mcp/issues"
   }
 }

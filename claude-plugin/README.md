@@ -7,7 +7,7 @@ This folder is the Claude plugin for WebAbility. It holds only the plugin manife
 In Claude Code:
 
 ```
-/plugin install webability-accessibility --marketplace snayyar00/webability-mcp
+/plugin install webability-accessibility --marketplace Webabilityio/webability-mcp
 ```
 
 ## Skills
@@ -35,4 +35,4 @@ Scans and checks work with no account. A free WebAbility account unlocks full au
 - Website: https://www.webability.io
 - Privacy policy: https://www.webability.io/privacy-policy
 - Support: https://www.webability.io/contact
-- Source of the MCP server package: https://github.com/snayyar00/webability-mcp
+- Source of the MCP server package: https://github.com/Webabilityio/webability-mcp

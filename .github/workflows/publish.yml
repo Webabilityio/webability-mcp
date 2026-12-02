@@ -7,7 +7,7 @@ name: Publish
 # Auth, no tokens stored:
 # - npm: Trusted Publishing (OIDC). One-time setup on npmjs.com, package
 #   @webability/mcp -> Settings -> Trusted Publisher -> GitHub Actions,
-#   owner snayyar00, repository webability-mcp, workflow publish.yml.
+#   owner Webabilityio, repository webability-mcp, workflow publish.yml.
 # - MCP registry: `mcp-publisher login github-oidc` (namespace io.github.snayyar00).
 # - Release: the workflow GITHUB_TOKEN.
 

@@ -93,4 +93,4 @@ The PDF is rendered on WebAbility's side. The tool sends the page URL, its hostn
 ## Links
 
 - [WebAbility's privacy policy](https://www.webability.io/privacy-policy) — governs data WebAbility itself processes (the telemetry event, `generate_ai_fix`, `visual_audit`, `generate_report_pdf`, and the hosted AI judge above).
-- Questions or a data-handling concern specific to this package: open an issue at [github.com/snayyar00/webability-mcp](https://github.com/snayyar00/webability-mcp).
+- Questions or a data-handling concern specific to this package: open an issue at [github.com/Webabilityio/webability-mcp](https://github.com/Webabilityio/webability-mcp).

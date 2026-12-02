@@ -9,7 +9,7 @@ Free. Hosted at `https://mcp.webability.io/mcp`. No API key for scans. MIT.
 **Claude Code** (plugin)
 
 ```text
-/plugin marketplace add snayyar00/webability-mcp
+/plugin marketplace add Webabilityio/webability-mcp
 /plugin install webability-accessibility@webability
 ```
 
@@ -303,7 +303,7 @@ Two tools — `generate_ai_fix` and `visual_audit` — additionally send page co
 
 - [WebAbility](https://www.webability.io) — platform, widget, dashboard
 - [Documentation](https://www.webability.io/docs)
-- [GitHub](https://github.com/snayyar00/webability-mcp)
+- [GitHub](https://github.com/Webabilityio/webability-mcp)
 
 ## License
 

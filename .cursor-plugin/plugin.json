@@ -4,7 +4,7 @@
   "version": "1.12.0",
   "author": { "name": "WebAbility", "url": "https://webability.io" },
   "homepage": "https://webability.io",
-  "repository": "https://github.com/snayyar00/webability-mcp",
+  "repository": "https://github.com/Webabilityio/webability-mcp",
   "license": "MIT",
   "keywords": ["accessibility", "a11y", "wcag", "ada", "section-508", "axe-core", "mcp"],
   "logo": "logo-512.png",
