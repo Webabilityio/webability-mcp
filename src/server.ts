@@ -700,6 +700,7 @@ const ALL_TOOLS = [
         },
         required: ['url'],
       },
+      outputSchema: OUTPUT_SCHEMAS.check_install,
     },
     {
       name: 'scan_page',
@@ -1008,6 +1009,7 @@ const ALL_TOOLS = [
         },
         required: ['query'],
       },
+      outputSchema: OUTPUT_SCHEMAS.search_docs,
     },
     {
       name: 'submit_feedback',
@@ -1023,6 +1025,7 @@ const ALL_TOOLS = [
         },
         required: ['task', 'kind', 'impact', 'description'],
       },
+      outputSchema: OUTPUT_SCHEMAS.submit_feedback,
     },
   ]
 
@@ -1329,7 +1332,12 @@ const dispatchTool = async (request: CallToolRequest, opts: ServerOptions = {}):
     const query = typeof args?.query === 'string' ? args.query.trim() : ''
     const limitArg = typeof args?.limit === 'number' && Number.isFinite(args.limit) ? Math.trunc(args.limit as number) : 3
     if (!query) {
+      // A schema-declaring tool may never answer a success with no machine half,
+      // and this branch is a success: it lists the sections instead of failing.
+      // So it says the same thing in object form — no query, no hits, no total —
+      // and the section list stays in the text.
       return {
+        structuredContent: { query: '', hits: [], total: 0 },
         content: [{ type: 'text', text: `No query given. Sections available (pass one as \`query\`):\n${docIndex().map((d) => `- ${d.id}: ${d.title}`).join('\n')}` }],
       }
     }

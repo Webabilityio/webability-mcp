@@ -40,7 +40,7 @@ import type { JSONRPCMessage } from '@modelcontextprotocol/sdk/types.js'
 import { createServer } from '../src/server.ts'
 import { OUTPUT_SCHEMAS } from '../src/toolOutputs.ts'
 
-const STRUCTURED_TOOLS = ['scan_page', 'verify_fix', 'diff_scan', 'flow_scan', 'start_audit', 'get_audit'] as const
+const STRUCTURED_TOOLS = ['scan_page', 'verify_fix', 'diff_scan', 'flow_scan', 'start_audit', 'get_audit', 'search_docs', 'submit_feedback', 'check_install'] as const
 /**
  * Every advertised tool. Text-only tools carry no schema, and the assertion below
  * is what keeps a newly advertised tool from arriving unnoticed.
@@ -49,21 +49,21 @@ const ALL_TOOL_NAMES = [
   'scan_page', 'verify_fix', 'diff_scan', 'start_audit', 'add_site', 'list_sites', 'get_install_snippet',
   'create_upgrade_link', 'get_audit', 'flow_scan', 'detect_framework', 'generate_ai_fix', 'visual_audit',
   'find_source', 'scan_html', 'get_rules', 'check_color_contrast', 'check_aria', 'scan_history', 'generate_report_pdf',
-  // Added on main after this branch was written: docs/tooling (#288) and the
-  // install check ported from the mirror (#295).
   'search_docs', 'submit_feedback', 'check_install',
 ]
 
 /**
- * Advertised tools whose result is an object but which declare no schema yet.
+ * Advertised tools whose result is an object but which declare no schema.
  *
- * Not text-only — saying so would be false: `search_docs` returns
- * `{ query, hits, total }`, `submit_feedback` returns `{ feedbackId, sink }` and
- * `check_install` returns `InstallCheckResult`. They are listed here so the gap is
- * measured rather than implied, and so adding one to the schema set without
- * removing it here fails. DEV-1720 closes it.
+ * EMPTY, and it must stay empty. It existed for DEV-1720: `search_docs`,
+ * `submit_feedback` and `check_install` returned `structuredContent` while
+ * `tools/list` advertised no `outputSchema`, so the gap was measured here
+ * instead of implied in prose. All three now declare one.
+ *
+ * The loop below still runs, so a new tool can be parked here deliberately —
+ * never silently — and adding a schema without removing the name fails.
  */
-const STRUCTURED_WITHOUT_SCHEMA = ['search_docs', 'submit_feedback', 'check_install'] as const
+const STRUCTURED_WITHOUT_SCHEMA: readonly string[] = []
 
 const PAGE = `<!doctype html><html lang="en"><head><title>Fixture</title></head>
 <body><main><h1>Fixture</h1><img src="/x.png"><button></button><a href="/b"></a></main></body></html>`
@@ -92,6 +92,7 @@ after(() => site?.close())
 const realFetch = globalThis.fetch
 afterEach(() => {
   globalThis.fetch = realFetch
+  delete process.env.POSTHOG_API_KEY
 })
 
 /**
@@ -138,6 +139,35 @@ function stubAuditApi(audit: Record<string, unknown>) {
   }) as typeof fetch
 }
 
+/** An IP literal, so the hosted URL guard never reaches DNS. */
+const INSTALL_TARGET = 'https://8.8.8.8/'
+const INSTALL_SCRIPT = 'https://widget.webability.io/widget.min.js'
+
+/**
+ * Stub the platform's /check-install: the hosted payload shape, which is the
+ * `Diagnostic` in installApi.ts — evidence plus the API's own sentence/nextStep.
+ */
+function stubCheckInstall(evidence: Record<string, unknown>, state = 'installed') {
+  globalThis.fetch = (async (input: any) => {
+    if (/\/check-install$/.test(String(input))) {
+      return Response.json({ url: INSTALL_TARGET, finalUrl: INSTALL_TARGET, state, sentence: 'The embed was observed loading.', nextStep: 'Nothing to do.', evidence: [evidence] })
+    }
+    return new Response(null, { status: 404 })
+  }) as typeof fetch
+}
+
+/**
+ * Route a feedback capture to a stub, so the sink is `posthog` and nothing is
+ * appended to the real ~/.webability/feedback.jsonl.
+ */
+function stubFeedbackCapture() {
+  process.env.POSTHOG_API_KEY = 'phc_test'
+  globalThis.fetch = (async (input: any) => {
+    if (/\/capture\/$/.test(String(input))) return Response.json({ status: 1 })
+    return new Response(null, { status: 404 })
+  }) as typeof fetch
+}
+
 test('every object-shaped tool advertises an outputSchema, and only those', async () => {
   const s = await open()
   try {
@@ -159,16 +189,15 @@ test('every object-shaped tool advertises an outputSchema, and only those', asyn
     }
 
     // The gap, measured rather than implied. Two ways this fails, both wanted:
-    // a listed tool starting to advertise a schema (remove it from the list and
-    // from DEV-1720's scope), or a listed tool disappearing without the list
-    // being updated.
+    // a listed tool starting to advertise a schema (remove it from the list),
+    // or a listed tool disappearing without the list being updated.
     for (const name of STRUCTURED_WITHOUT_SCHEMA) {
       const tool = s.tools.find((t) => t.name === name)
       assert.ok(tool, `${name}: listed as structured-without-schema but no longer advertised`)
       assert.equal(
         Boolean(tool?.outputSchema),
         false,
-        `${name}: an outputSchema was added — remove it from STRUCTURED_WITHOUT_SCHEMA and close DEV-1720`,
+        `${name}: an outputSchema was added — remove it from STRUCTURED_WITHOUT_SCHEMA`,
       )
       assert.equal(
         Object.prototype.hasOwnProperty.call(OUTPUT_SCHEMAS, name),
@@ -292,6 +321,87 @@ test('a complete audit stops asking to be polled', async () => {
   }
 })
 
+test('search_docs returns the hits it matched and the total it found', async () => {
+  const s = await open()
+  try {
+    const r = await s.call('search_docs', { query: 'minImpact', limit: 1 })
+    assert.equal(r.isError, undefined, JSON.stringify(r).slice(0, 300))
+    const sc: any = r.structuredContent
+    assert.equal(sc.query, 'minImpact')
+    assert.equal(sc.hits.length, 1)
+    assert.equal(sc.hits[0].id, 'output-controls')
+    assert.equal(typeof sc.hits[0].title, 'string')
+    // `total` is every section that scored, so it can exceed the capped hits.
+    assert.equal(typeof sc.total, 'number')
+    assert.ok(sc.total >= sc.hits.length)
+
+    // No query is still a success — the section list is in the text — so the
+    // object half has to say the same thing rather than be missing.
+    const bare = await s.call('search_docs', {})
+    assert.equal(bare.isError, undefined)
+    assert.deepEqual(bare.structuredContent, { query: '', hits: [], total: 0 })
+  } finally {
+    await s.close()
+  }
+})
+
+test('submit_feedback returns the id under which the report was recorded, and its sink', async () => {
+  stubFeedbackCapture()
+  const s = await open()
+  try {
+    const r = await s.call('submit_feedback', {
+      task: 'scan a pricing page',
+      kind: 'broken',
+      impact: 'blocked',
+      description: 'scan_page returned no issues for a page whose only h1 is empty.',
+    })
+    assert.equal(r.isError, undefined, JSON.stringify(r).slice(0, 300))
+    const sc: any = r.structuredContent
+    assert.match(sc.feedbackId, /^fb_[0-9a-f]{12}$/)
+    assert.equal(sc.sink, 'posthog')
+  } finally {
+    await s.close()
+  }
+})
+
+test('check_install returns the state and the evidence it was decided on', async () => {
+  // Hosted: the platform classifies, and its prose comes with the result.
+  stubCheckInstall({ kind: 'script', scriptUrl: INSTALL_SCRIPT, httpStatus: 200 })
+  const hosted = await open({ remote: true, authToken: 'test-token' })
+  try {
+    const r = await hosted.call('check_install', { url: INSTALL_TARGET })
+    assert.equal(r.isError, undefined, JSON.stringify(r).slice(0, 300))
+    const sc: any = r.structuredContent
+    // The API says `installed`; the server reports the shared `present`.
+    assert.equal(sc.state, 'present')
+    assert.equal(sc.url, INSTALL_TARGET)
+    assert.equal(sc.finalUrl, INSTALL_TARGET)
+    assert.deepEqual(sc.evidence, [{ kind: 'script', scriptUrl: INSTALL_SCRIPT, httpStatus: 200 }])
+    assert.equal(typeof sc.sentence, 'string')
+    assert.equal(typeof sc.nextStep, 'string')
+  } finally {
+    await hosted.close()
+  }
+
+  // Local: the classifier's own result. It has no sentence or nextStep to give,
+  // which is why the schema does not promise them.
+  const local = await open()
+  try {
+    const r = await local.call('check_install', { url: base })
+    assert.equal(r.isError, undefined, JSON.stringify(r).slice(0, 300))
+    const sc: any = r.structuredContent
+    assert.equal(sc.state, 'not_installed', 'the fixture page carries no embed script')
+    assert.equal(sc.url, `${base}/`)
+    assert.equal(typeof sc.finalUrl, 'string')
+    assert.deepEqual(Object.keys(sc).sort(), ['evidence', 'finalUrl', 'state', 'url'])
+    assert.equal(sc.evidence[0].kind, 'absence')
+    assert.deepEqual(sc.evidence[0].inspectedScriptUrls, [])
+    assert.equal(typeof sc.evidence[0].observationDurationMs, 'number')
+  } finally {
+    await local.close()
+  }
+})
+
 test('the failure shape validates: a blocked scan and a missing audit both carry {error}', async () => {
   const blocked = await (async () => {
     const s = await open()
@@ -363,18 +473,27 @@ test('start_audit coerces a numeric id, and refuses a reply with none', async ()
  * passes silently, the schema is decoration.
  * ------------------------------------------------------------------ */
 
-const RED_CASES: Array<{ tool: string; args: Record<string, unknown>; drop: string; opts?: Record<string, unknown> }> = [
+const RED_CASES: Array<{ tool: string; args: Record<string, unknown>; drop: string; opts?: Record<string, unknown>; stub?: () => void }> = [
   { tool: 'scan_page', args: { url: '' }, drop: 'summary' },
   { tool: 'verify_fix', args: { url: '', selector: 'img' }, drop: 'verified' },
   { tool: 'diff_scan', args: { baselineUrl: '', url: '', format: 'json' }, drop: 'summary' },
   { tool: 'flow_scan', args: { startUrl: '', autoNavigate: ['/b'], format: 'json' }, drop: 'pages' },
   { tool: 'start_audit', args: { url: 'https://93.184.216.34/' }, drop: 'status', opts: { remote: true, authToken: 'test-token' } },
   { tool: 'get_audit', args: { id: 77 }, drop: 'expiresAt', opts: { remote: true, authToken: 'test-token' } },
+  { tool: 'search_docs', args: { query: 'minImpact' }, drop: 'total' },
+  {
+    tool: 'submit_feedback',
+    args: { task: 'scan a pricing page', kind: 'broken', impact: 'blocked', description: 'scan_page returned no issues for a page with an empty h1.' },
+    drop: 'feedbackId',
+    stub: stubFeedbackCapture,
+  },
+  { tool: 'check_install', args: { url: INSTALL_TARGET }, drop: 'evidence', opts: { remote: true, authToken: 'test-token' }, stub: () => stubCheckInstall({ kind: 'script', scriptUrl: INSTALL_SCRIPT, httpStatus: 200 }) },
 ]
 
 for (const c of RED_CASES) {
   test(`RED: ${c.tool} without \`${c.drop}\` is rejected by the client validator`, async () => {
-    if (c.opts) stubAuditApi({ id: 77, status: 'running' })
+    if (c.stub) c.stub()
+    else if (c.opts) stubAuditApi({ id: 77, status: 'running' })
     const args = { ...c.args }
     // The fixture URL is only known at run time.
     for (const k of ['url', 'startUrl', 'baselineUrl']) if (args[k] === '') args[k] = base

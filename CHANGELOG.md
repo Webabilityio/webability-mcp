@@ -30,6 +30,16 @@ this tree, mirror, then publish. See `docs/releases/2026-11-30-tool-output-contr
   returns a scan card (`kind: "scan"`); both members are declared.
 - `kind: "flow"` on the `flow_scan` payload, so a client can tell the journey
   shape from the delegated scan card without guessing from the fields.
+- **`outputSchema` on `search_docs`, `submit_feedback` and `check_install`** — the
+  three tools that already returned `structuredContent` without declaring a
+  schema. `search_docs` declares `{query, hits: [{id, title}], total}`;
+  `submit_feedback` declares `{feedbackId, sink}`; `check_install` declares
+  `InstallCheckResult` (`{url, finalUrl, state, evidence[]}`, with the hosted
+  API's `sentence` / `nextStep` optional because a local result has no prose to
+  give). `evidence[]` is the six-member classifier union, declared once and
+  reused. `search_docs` with no `query` now also answers with
+  `{query: "", hits: [], total: 0}` instead of text only, because a schema'd tool
+  may not answer a success with no machine half.
 
 ### Fixed
 

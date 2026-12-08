@@ -363,6 +363,158 @@ export const FLOW_SCAN_SCHEMA: ObjectSchema = {
 }
 
 /**
+ * One piece of installation evidence: the union `installCheck.ts` classifies an
+ * observation into, and the same array the hosted diagnostic validates in
+ * `installApi.ts`. Declared once because the identical objects travel in a local
+ * result and in a hosted one.
+ *
+ * The members are written out instead of one flat object with `required:
+ * ['kind']`, so a client branching on `kind` gets the fields that `kind` carries.
+ * `script_load` is the member whose extra fields are genuinely optional: the
+ * request may have failed with no HTTP status, or answered with no failure text.
+ */
+const INSTALL_EVIDENCE_SCHEMA = {
+  type: 'object',
+  anyOf: [
+    {
+      properties: {
+        kind: { const: 'script' },
+        scriptUrl: { type: 'string' },
+        httpStatus: { type: 'number' },
+      },
+      required: ['kind', 'scriptUrl', 'httpStatus'],
+    },
+    {
+      properties: {
+        kind: { const: 'security_policy' },
+        blockedUrl: { type: 'string' },
+        directive: { type: 'string' },
+        policy: { type: 'string' },
+      },
+      required: ['kind', 'blockedUrl', 'directive', 'policy'],
+    },
+    {
+      properties: {
+        kind: { const: 'script_error' },
+        scriptUrl: { type: 'string' },
+        message: { type: 'string' },
+      },
+      required: ['kind', 'scriptUrl', 'message'],
+    },
+    {
+      properties: {
+        kind: { const: 'script_load' },
+        scriptUrl: { type: 'string' },
+        httpStatus: { type: 'number' },
+        failure: { type: 'string' },
+      },
+      required: ['kind', 'scriptUrl'],
+    },
+    {
+      properties: {
+        kind: { const: 'consent' },
+        scriptUrl: { type: 'string' },
+        type: { type: 'string' },
+        attributes: { type: 'object', additionalProperties: { type: 'string' } },
+      },
+      required: ['kind', 'scriptUrl', 'type', 'attributes'],
+    },
+    {
+      properties: {
+        kind: { const: 'absence' },
+        inspectedScriptUrls: { type: 'array', items: { type: 'string' } },
+        observationDurationMs: { type: 'number' },
+      },
+      required: ['kind', 'inspectedScriptUrls', 'observationDurationMs'],
+    },
+  ],
+}
+
+/**
+ * check_install's `structuredContent`: `InstallCheckResult` from installCheck.ts
+ * on a local install, and the platform diagnostic on the hosted server.
+ *
+ * Both branches carry `url`, `finalUrl`, `state` and `evidence` — that is what
+ * the classifier returns, and the hosted handler only rewrites `installed` to
+ * `present` so one enum covers both transports.
+ *
+ * `sentence` and `nextStep` are the hosted API's own prose, so they are present
+ * on a hosted call and ABSENT on a local one. Optional in the schema rather than
+ * promised, because `checkInstall()` has no text to give.
+ */
+export const INSTALL_CHECK_SCHEMA: ObjectSchema = {
+  type: 'object',
+  anyOf: [
+    {
+      properties: {
+        url: { type: 'string' },
+        finalUrl: { type: 'string' },
+        state: { type: 'string', enum: ['present', 'blocked', 'error', 'not_installed'] },
+        evidence: { type: 'array', items: INSTALL_EVIDENCE_SCHEMA },
+        sentence: { type: 'string' },
+        nextStep: { type: 'string' },
+      },
+      required: ['url', 'finalUrl', 'state', 'evidence'],
+    },
+    errorBranch(),
+  ],
+}
+
+/**
+ * search_docs' `structuredContent`: the `{ hits, total }` that `searchDocs()`
+ * returns, plus the `query` the handler echoes back.
+ *
+ * `total` is every section that scored, so it can exceed `hits.length` (the
+ * handler caps the returned sections). A hit carries only `id` and `title`; the
+ * section body is rendered into the text reply, not repeated here. An empty
+ * `query` is the "no query given" answer: no hits, and the section list is in
+ * the text.
+ */
+export const SEARCH_DOCS_SCHEMA: ObjectSchema = {
+  type: 'object',
+  anyOf: [
+    {
+      properties: {
+        query: { type: 'string' },
+        hits: {
+          type: 'array',
+          items: {
+            type: 'object',
+            properties: {
+              id: { type: 'string' },
+              title: { type: 'string' },
+            },
+            required: ['id', 'title'],
+          },
+        },
+        total: { type: 'number' },
+      },
+      required: ['query', 'hits', 'total'],
+    },
+    errorBranch(),
+  ],
+}
+
+/**
+ * submit_feedback's `structuredContent`: the id the report was recorded under,
+ * and which sink took it (`FeedbackResult` in feedback.ts). The id is what the
+ * text reply names, so a caller can quote the same one.
+ */
+export const SUBMIT_FEEDBACK_SCHEMA: ObjectSchema = {
+  type: 'object',
+  anyOf: [
+    {
+      properties: {
+        feedbackId: { type: 'string' },
+        sink: { type: 'string', enum: ['posthog', 'file', 'none'] },
+      },
+      required: ['feedbackId', 'sink'],
+    },
+    errorBranch(),
+  ],
+}
+
+/**
  * Tool name → the schema `tools/list` advertises. Only tools whose result IS an
  * object appear here: the rest (get_rules, check_color_contrast,
  * generate_ai_fix, find_source, scan_history, generate_report_pdf, the account
@@ -385,4 +537,7 @@ export const OUTPUT_SCHEMAS: Record<string, ObjectSchema> = {
   flow_scan: FLOW_SCAN_SCHEMA,
   start_audit: AUDIT_STATUS_SCHEMA,
   get_audit: AUDIT_STATUS_SCHEMA,
+  search_docs: SEARCH_DOCS_SCHEMA,
+  submit_feedback: SUBMIT_FEEDBACK_SCHEMA,
+  check_install: INSTALL_CHECK_SCHEMA,
 }
