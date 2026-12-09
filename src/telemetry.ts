@@ -173,11 +173,12 @@ export function classifyToolError(text: string): string {
   // check_color_contrast), not our API refusing the credential. errorHint turns
   // fetch_failed: 40x into auth_required, which told an agent on a blocked page to
   // sign in (DEV-1723). Same code and same next step as a BLOCKED page.
-  if (/answered HTTP \d{3}/i.test(first)) {
-    const pageStatus = first.match(/answered HTTP (\d{3})/i)?.[1]
+  // A 5xx is the page failing, not refusing: it falls through to fetch_failed.
+  if (/answered HTTP 4\d\d\b/i.test(first)) {
+    const pageStatus = first.match(/answered HTTP (4\d\d)/i)?.[1]
     return sanitizeTelemetryError(`blocked: the page answered HTTP ${pageStatus}. ${msg}`).slice(0, MAX_ERROR_CHARS)
   }
-  if (/rate-limited|rate limit|too many requests|\b429\b/i.test(first)) return 'rate_limited'
+  if (/rate-limited|rate limit|too many (?:requests|[a-z ]*(?:additions|attempts))|(?:HTTP\s*|status\s*|\()429\b/i.test(first)) return 'rate_limited'
   const status = first.match(/(?:failed|error|authenticate|unavailable|returned HTTP)\s*\(?(\d{3})\b/i) ?? first.match(/\bHTTP (\d{3})\b/)
   if (status) return `fetch_failed: ${status[1]}`
   if (/^Blocked URL\b|\bBlocked URL:|private (address|network)|resolves to|SSRF|not a public/i.test(first)) return `blocked_url: ${msg}`.slice(0, MAX_ERROR_CHARS)
@@ -190,7 +191,13 @@ export function classifyToolError(text: string): string {
   // `unsupported` code the hosted-only tools use, so an agent branching on the
   // code finds the answer instead of an "exception".
   if (/runs on \*\*WebAbility MCP Full\*\*|Connect Full|Listed as Full stubs/i.test(first)) return `unsupported: ${msg}`.slice(0, MAX_ERROR_CHARS)
-  if (/not available|is disabled|cannot reach a localhost/i.test(first)) return `unsupported: ${msg}`.slice(0, MAX_ERROR_CHARS)
+  if (/not available|is disabled|cannot reach a localhost|refused on the hosted MCP server/i.test(first)) return `unsupported: ${msg}`.slice(0, MAX_ERROR_CHARS)
+  // Refusals of an argument the server cannot use: a selector that does not
+  // parse, a background with no single colour, a call over a hosted or engine
+  // cap. Each message names the next step, so the caller can fix the call.
+  if (/is not a valid CSS selector|is a gradient or image|takes at most \d+|the in-process engine caps/i.test(first)) return `invalid_args: ${msg}`.slice(0, MAX_ERROR_CHARS)
+  // Every cookies / interactions parse error names the argument first (pageSetup.ts).
+  if (/^(?:Error:\s*)?(?:cookies|interactions)(?:\[\d+\])?(?:\.[a-z]+)*\s/i.test(first)) return `invalid_args: ${msg}`.slice(0, MAX_ERROR_CHARS)
   if (/is required|are required|requires |must be|pass |needs a [a-z]+|Could not parse|Unknown tool|not both|No (stored )?(scan|audit)/i.test(first)) return `invalid_args: ${msg}`.slice(0, MAX_ERROR_CHARS)
   return `exception: ${msg.replace(/^[^:]*(?:failed|error):\s*/i, '')}`.slice(0, MAX_ERROR_CHARS)
 }

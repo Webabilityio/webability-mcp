@@ -3,7 +3,7 @@ import { createRequire } from 'module'
 import type { Server } from '@modelcontextprotocol/sdk/server/index.js'
 import type { BeforeSendFn, PostHog as PostHogClient } from '@posthog/mcp'
 import type { ServerOptions } from './server.js'
-import { sanitizeTelemetryError } from './telemetry.js'
+import { classifyToolError, sanitizeTelemetryError } from './telemetry.js'
 
 const POSTHOG_HOST = process.env.POSTHOG_HOST || 'https://us.i.posthog.com'
 const require = createRequire(import.meta.url)
@@ -148,6 +148,10 @@ const MCP_CALLER_MISUSE_PATTERNS: RegExp[] = [
   /matches no element/, // bad selector arguments
   /was not actually scanned/, // BLOCKED refusal messages
   /did not reach the real/, // same class
+  // The MCP SDK's own rejection of a malformed request (tools/call with no
+  // params, or a non-string name). The path names the request params, so a
+  // ZodError from our own output validation does not match.
+  /^ZodError: [\s\S]*"path":\s*\[\s*"params"/,
 ]
 
 function mcpExceptionText(event: { properties?: Record<string, unknown> }): string {
@@ -164,10 +168,33 @@ function mcpExceptionText(event: { properties?: Record<string, unknown> }): stri
   return parts.join(': ')
 }
 
+/**
+ * The codes of `classifyToolError` that mean the server refused the call on
+ * purpose and the caller can act on it: bad arguments, a tool this install does
+ * not have, no sign-in, a rate limit, a URL the SSRF guard refuses, a page that
+ * blocks the scanner. The same classifier gives the agent its error code, so a
+ * refusal is noise here exactly when the agent is told how to fix the call.
+ * `exception`, `timeout`, `fetch_failed` and `navigation_failed` still capture.
+ */
+const CALLER_SIDE_CODES = new Set(['invalid_args', 'unsupported', 'auth_required', 'rate_limited', 'blocked_url', 'blocked'])
+
+function exceptionValues(event: { properties?: Record<string, unknown> }): string[] {
+  const list = Array.isArray(event.properties?.$exception_list) ? event.properties.$exception_list : []
+  return list.map((item) => (item && typeof item === 'object' ? (item as Record<string, unknown>).value : undefined)).filter((v): v is string => typeof v === 'string' && v.trim() !== '')
+}
+
+/** A tool refusal's text reaches $exception as "Error: <refusal>"; classify the refusal itself. */
+function isCallerSideRefusal(value: string): boolean {
+  const code = classifyToolError(value.replace(/^(?:Error:\s*)+/, '')).split(':')[0]
+  return CALLER_SIDE_CODES.has(code)
+}
+
 export function isCallerMisuseNoise(event: { event?: string; properties?: Record<string, unknown> }): boolean {
   if (event.event !== '$exception') return false
   const text = mcpExceptionText(event)
-  return MCP_CALLER_MISUSE_PATTERNS.some((pattern) => pattern.test(text))
+  if (MCP_CALLER_MISUSE_PATTERNS.some((pattern) => pattern.test(text))) return true
+  const values = exceptionValues(event)
+  return values.length > 0 && values.every(isCallerSideRefusal)
 }
 
 function hashedAuthToken(token: string): string {
