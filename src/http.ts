@@ -22,6 +22,7 @@
  * Backward-compat: a shared MCP_AUTH_TOKEN, when set, is still accepted
  * (operator mode → account tools fall back to the deploy's WEBABILITY_API_KEY).
  */
+import './nodeCheck.js'
 import { createServer as createHttpServer, type IncomingMessage, type ServerResponse } from 'http'
 import { createHash, timingSafeEqual } from 'crypto'
 import { StreamableHTTPServerTransport } from '@modelcontextprotocol/sdk/server/streamableHttp.js'

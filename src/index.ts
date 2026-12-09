@@ -4,6 +4,7 @@
  * clients (this is the `webability-mcp` / `abilyo-mcp` bin). The remote/HTTP
  * transport lives in http.ts. Shared tool logic is in server.ts.
  */
+import './nodeCheck.js'
 import { StdioServerTransport } from '@modelcontextprotocol/sdk/server/stdio.js'
 import { createServer } from './server.js'
 import { TOOLSET_ENV } from './toolset.js'
