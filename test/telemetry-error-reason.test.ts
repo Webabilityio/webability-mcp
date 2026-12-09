@@ -23,6 +23,7 @@ import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js'
 
 import { createServer } from '../src/server.ts'
 import { classifyToolError, sanitizeTelemetryError } from '../src/telemetry.ts'
+import { errorHint } from '../src/toolErrorHint.ts'
 
 const realFetch = globalThis.fetch
 let events: any[] = []
@@ -80,6 +81,47 @@ test('classify: stable codes', () => {
   assert.match(classifyToolError('BLOCKED: https://x.test/ was not actually scanned. Cloudflare challenge.'), /^blocked: /)
   assert.match(classifyToolError('Scan failed: something odd'), /^exception: something odd/)
   assert.match(classifyToolError('Unknown tool: nope'), /^invalid_args/)
+})
+
+test('classify: a refused credential is auth_required, not exception (DEV-1457)', () => {
+  // The platform's GraphQL refusal carries no HTTP status: the MCP relays the message
+  // only, and "authenticate" + "ion" defeated the status regex. Every one of these said
+  // `exception: ...` and handed the agent "repeat once", a doomed retry.
+  for (const text of [
+    'list_sites: Authentication fail',
+    'changePassword: Authentication fail',
+    'Authentication failed',
+    'Invalid or expired token. Reconnect (your client re-runs the sign-in)',
+    'UNAUTHENTICATED',
+  ]) {
+    assert.equal(classifyToolError(text), 'auth_required', text)
+  }
+  // A genuine fetch failure keeps its status: the new branch must not swallow it.
+  assert.equal(classifyToolError('Visual audit failed (401)'), 'fetch_failed: 401')
+
+  // What the agent is actually handed: a sign-in instruction, not "repeat once".
+  const hint = errorHint('list_sites', undefined, 'list_sites: Authentication fail')
+  assert.equal(hint.code, 'auth_required')
+  assert.equal(hint.retriable, false, 'a dead credential cannot be fixed by retrying')
+  assert.match(hint.next.action ?? '', /sign in/i)
+})
+
+test('classify: a PAGE that refuses the fetch is blocked, not a bad credential (DEV-1723)', () => {
+  // check_aria / check_color_contrast report "answered HTTP <status>" for the
+  // scanned page. errorHint rewrites fetch_failed: 40x into auth_required, so a
+  // 403 page told the agent to sign in. Same code and next step as a BLOCKED page.
+  for (const status of ['401', '403']) {
+    const text = `check_aria failed: https://httpbin.org/status/${status} answered HTTP ${status} — nothing was checked. This is NOT a clean result.`
+    const classified = classifyToolError(text)
+    assert.match(classified, /^blocked: /, text)
+    assert.match(classified, new RegExp(`HTTP ${status}`))
+    const hint = errorHint('check_aria', { url: 'https://httpbin.org/status/403' }, text)
+    assert.equal(hint.code, 'blocked', `status ${status}: the page refused, the credential did not`)
+    assert.equal(hint.retriable, false)
+    assert.equal(hint.next.tool, 'scan_html', 'and the fix is to hand it the markup')
+  }
+  // Our own API's 403 still means the credential: get_audit is not fetching a page.
+  assert.equal(errorHint('get_audit', { id: 7 }, 'get_audit failed (403): nope').code, 'auth_required')
 })
 
 test('classify: an HTTP failure whose body mentions timeout keeps only the status', () => {

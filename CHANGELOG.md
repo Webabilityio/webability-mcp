@@ -8,7 +8,18 @@ Publishing needs `repository.url` to match the publishing repo), not from the
 private monorepo — so a release here is: bump `package.json` + `server.json` in
 this tree, mirror, then publish. See `docs/releases/2026-11-30-tool-output-contract.md`.
 
-## [Unreleased] — recommended 1.12.0 (minor)
+## [1.12.1] — 2026-12-09
+
+### Fixed
+
+- **`check_install` and the install-check CLI actually reach npm.** They merged
+  in #295 (`fe6852a7`), but the published `1.12.0` tarball was built from #292, and
+  the mirror `Publish` workflow skips a version that npm already has — so the
+  source shipped and the package did not. Version bumped so the artifact users
+  install contains the tool; verified from the registry tarball, not from the
+  workflow (DEV-1660).
+
+## [1.12.0] — 2026-12-01
 
 ### Added
 

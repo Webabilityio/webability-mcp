@@ -102,6 +102,34 @@ test('an unknown or expired audit id is an execution error with a next step', as
   assert.equal(e?.next?.tool, 'start_audit')
 })
 
+test('a credential the platform refuses is forgotten, so the next call starts sign-in (DEV-1457)', async () => {
+  // The hosted transport cached the token as valid for 5 minutes. A tool call the
+  // platform answers with `Authentication fail` used to leave that cache alone, so
+  // every later call in the window was 200/isError and the agent retried a doomed
+  // call. onAuthRefused drops it, and the caller's next request gets 401 +
+  // WWW-Authenticate (http.ts rememberRejected).
+  const refused: string[] = []
+  auditRoute = () => json({ errors: [{ message: 'Authentication fail' }], data: null })
+  const r = await call('list_sites', {}, { remote: true, authToken: 'dead-token', onAuthRefused: (t: string) => refused.push(t) })
+  assert.equal(r.isError, true)
+  assert.equal(r.structuredContent?.error?.code, 'auth_required')
+  assert.deepEqual(refused, ['dead-token'])
+
+  // Not a credential problem: a 500 leaves the token alone, or one flaky call
+  // would sign every caller out.
+  refused.length = 0
+  auditRoute = () => new Response('boom', { status: 500 })
+  await call('list_sites', {}, { remote: true, authToken: 'live-token', onAuthRefused: (t: string) => refused.push(t) })
+  assert.deepEqual(refused, [], 'a 500 is not a dead credential')
+
+  // The shared operator token has no account behind it; refusing a tool for that
+  // must not 401 every request that uses the fleet token.
+  refused.length = 0
+  auditRoute = () => json({ errors: [{ message: 'Authentication fail' }], data: null })
+  await call('list_sites', {}, { remote: true, authToken: 'operator-token', operator: true, onAuthRefused: (t: string) => refused.push(t) })
+  assert.deepEqual(refused, [], 'the operator token survives a no-account refusal')
+})
+
 test('an expired token (401/403) points at sign-in, not at a plain retry', async () => {
   for (const status of [401, 403]) {
     auditRoute = () => new Response('nope', { status })

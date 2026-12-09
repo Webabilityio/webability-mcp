@@ -148,11 +148,35 @@ export function sanitizeTelemetryError(message: string): string {
  * Status-code failures keep only the status — the response body can hold page
  * content and is never forwarded.
  */
+/**
+ * The platform's own refusal of a dead or revoked credential. It carries no HTTP
+ * status in the text: GraphQL answers 200 and the MCP relays `errors[0].message`
+ * only, so `Authentication fail` reaches us with the `UNAUTHENTICATED` extension
+ * code already discarded. "authenticate" followed by "ion" also defeats the
+ * status regex below (DEV-1457).
+ *
+ * Exported because the hosted transport uses the same test to decide whether to
+ * forget the token, so the agent gets 401 + WWW-Authenticate on its next call
+ * instead of 300 s of `isError` retries (DEV-1457).
+ */
+const CREDENTIAL_REFUSAL = /Authentication fail|UNAUTHENTICATED|Invalid or expired token|not authenticated/i
+
+export const isCredentialRefusal = (text: string): boolean => CREDENTIAL_REFUSAL.test(text)
+
 export function classifyToolError(text: string): string {
   const first = String(text ?? '').split('\n').find((l) => l.trim()) ?? ''
   const msg = sanitizeTelemetryError(first)
   if (/needs a free WebAbility account|not signed in/i.test(first)) return 'auth_required'
+  if (isCredentialRefusal(first)) return 'auth_required'
   if (/^BLOCKED:/.test(first)) return sanitizeTelemetryError(`blocked: ${first.replace(/^BLOCKED:\s*/, '')}`)
+  // "answered HTTP 403" is the SCANNED PAGE refusing our fetch (check_aria,
+  // check_color_contrast), not our API refusing the credential. errorHint turns
+  // fetch_failed: 40x into auth_required, which told an agent on a blocked page to
+  // sign in (DEV-1723). Same code and same next step as a BLOCKED page.
+  if (/answered HTTP \d{3}/i.test(first)) {
+    const pageStatus = first.match(/answered HTTP (\d{3})/i)?.[1]
+    return sanitizeTelemetryError(`blocked: the page answered HTTP ${pageStatus}. ${msg}`).slice(0, MAX_ERROR_CHARS)
+  }
   if (/rate-limited|rate limit|too many requests|\b429\b/i.test(first)) return 'rate_limited'
   const status = first.match(/(?:failed|error|authenticate|unavailable|returned HTTP)\s*\(?(\d{3})\b/i) ?? first.match(/\bHTTP (\d{3})\b/)
   if (status) return `fetch_failed: ${status[1]}`

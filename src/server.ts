@@ -24,7 +24,7 @@ import { blockedUrlMessage, resolvedAddressFrom } from './blockedUrlMessage.js'
 import { judgeOptionsFromEnv } from './judgeConfig.js'
 import { describeScanTarget, newScanId, readScanHistory, readScanResult, recordScan, scanLogDir, scanLogEnabled } from './scanLog.js'
 import { errorHint, type ErrorHint } from './toolErrorHint.js'
-import { classifyToolError, describeTelemetryTarget, extractToolTelemetry, reportScanEvent, sanitizeTelemetryError } from './telemetry.js'
+import { classifyToolError, describeTelemetryTarget, extractToolTelemetry, isCredentialRefusal, reportScanEvent, sanitizeTelemetryError } from './telemetry.js'
 import { analyticsIdentity, enablePostHogMcpAnalytics } from './posthog.js'
 import { MCP_VERSION } from './version.js'
 import { OUTPUT_SCHEMAS } from './toolOutputs.js'
@@ -201,6 +201,13 @@ export interface ServerOptions {
    * it, and the tool text already states the same number.
    */
   onScanHtmlRetry?: (seconds: number) => void
+  /**
+   * The platform refused `authToken` as dead or revoked (DEV-1457). The hosted
+   * transport forgets the token, so the caller's next request is answered with
+   * 401 + WWW-Authenticate and its client re-runs sign-in on that round trip
+   * instead of retrying a doomed call until the token cache expires.
+   */
+  onAuthRefused?: (token: string) => void
   /** Tests only: opens the browser for diff_scan's live scans. Lets a hosted-mode test reach a local page. */
   openSession?: typeof openSession
 }
@@ -1253,6 +1260,15 @@ const handleCallTool = async (request: CallToolRequest, opts: ServerOptions = {}
   const ok = !authCode && !(response as any)?.isError && !looksFailed(firstText)
   const { summary, meta } = extractToolTelemetry(toolName, response)
   const error = ok ? undefined : (authCode ?? classifyToolError(firstText))
+
+  // The credential itself is dead: forget it now so the next request starts
+  // sign-in (401 + WWW-Authenticate) rather than answering 200/isError for the
+  // token cache's remaining life. Only when the platform's own refusal is the
+  // reason — a page that 403s, an operator token with no account, and an
+  // anonymous connection must not lose a token they never had (DEV-1457).
+  if (opts.onAuthRefused && opts.authToken && error === 'auth_required' && !opts.operator && isCredentialRefusal(firstText)) {
+    opts.onAuthRefused(opts.authToken)
+  }
 
   if (LOGGED_SCAN_TOOLS.has(toolName) && !opts.remote && scanLogEnabled()) {
     // Persist the FULL (pre-truncation) result when the handler recorded one,

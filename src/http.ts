@@ -544,6 +544,11 @@ const httpServer = createHttpServer(async (req, res) => {
       onScanHtmlRetry: (seconds) => {
         if (!res.headersSent) res.setHeader('Retry-After', String(seconds))
       },
+      // A tool call the platform answered with a credential refusal: forget the
+      // token, so this caller's next request gets the 401 + WWW-Authenticate it
+      // needs to start sign-in. Without it the decision above is trusted for
+      // TOKEN_TTL_MS and the agent retries a doomed call for 5 minutes (DEV-1457).
+      onAuthRefused: rememberRejected,
       ...(scanHtmlDeadlineOverrideMs > 0 ? { scanHtmlDeadlineMs: scanHtmlDeadlineOverrideMs } : {}),
     })
     const transport = new StreamableHTTPServerTransport({ sessionIdGenerator: undefined, enableJsonResponse: true })
