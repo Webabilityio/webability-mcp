@@ -1,18 +1,18 @@
 {
   "$schema": "https://static.modelcontextprotocol.io/schemas/2025-12-11/server.schema.json",
-  "name": "io.github.snayyar00/webability",
+  "name": "io.github.Webabilityio/webability",
   "description": "Free WCAG 2.2/ADA/508 accessibility MCP: scan, AI fixes, verify, vision audit, localhost tunnel",
   "repository": {
     "url": "https://github.com/Webabilityio/webability-mcp",
     "source": "github"
   },
-  "version": "1.12.1",
+  "version": "1.12.2",
   "websiteUrl": "https://www.webability.io/mcp",
   "packages": [
     {
       "registryType": "npm",
       "identifier": "@webability/mcp",
-      "version": "1.12.1",
+      "version": "1.12.2",
       "transport": {
         "type": "stdio"
       }

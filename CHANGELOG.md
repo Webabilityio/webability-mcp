@@ -3,10 +3,19 @@
 All notable changes to `@webability/mcp`. Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 Versioning: [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-Published from the public mirror `snayyar00/webability-mcp` (npm Trusted
+Published from the public mirror `Webabilityio/webability-mcp` (npm Trusted
 Publishing needs `repository.url` to match the publishing repo), not from the
 private monorepo — so a release here is: bump `package.json` + `server.json` in
 this tree, mirror, then publish. See `docs/releases/2026-11-30-tool-output-contract.md`.
+
+## [1.12.2] — 2026-12-10
+
+### Changed
+
+- MCP registry name is now `io.github.Webabilityio/webability` (was
+  `io.github.snayyar00/webability`). The repo moved to the Webabilityio org on
+  2026-12-02, and the registry only lets the org's publish workflow write the
+  org's namespace. The old entry stays at 1.12.0.
 
 ## [1.12.1] — 2026-12-09
 
