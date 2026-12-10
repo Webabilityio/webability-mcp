@@ -42,7 +42,7 @@
   "dependencies": {
     "@modelcontextprotocol/sdk": "^1.0.0",
     "@posthog/mcp": "0.17.0",
-    "@webability/core": "1.23.0",
+    "@webability/core": "1.23.1",
     "axe-core": "^4.11.3",
     "jsdom": "^29.0.2",
     "parse5": "8.0.1",
