@@ -7,6 +7,7 @@ import { INFO_RESOURCE_URI, infoResource, infoResourceContents } from './info.js
 import { resolveAuthToken } from './authToken.js'
 import { STORAGE_STATE_PROPERTY, SESSION_EXPIRED_NOTE, authWallHint, isAuthWall, lateAuthWall, loadStorageState, storageStateRefusal, type StorageState } from './storageState.js'
 import { AI_FIX_FRAMEWORKS, aiFixFramework, detectPageStack, type PageStack } from './siteFramework.js'
+import { argTypeError, type ToolArgSchema } from './argTypes.js'
 import { resolveVerifyFixArgs, verifyFixTargetUrl, VERIFY_FIX_URL_KEYS } from './verifyFixArgs.js'
 import { resolveGetRulesArgs, ruleIdMatches } from './getRulesArgs.js'
 import { runEngine, type EngineResult } from '@webability/core/engine'
@@ -1319,6 +1320,23 @@ const dispatchTool = async (request: CallToolRequest, opts: ServerOptions = {}):
   const name = request.params.name
   const args = stripAnalyticsArgs(name, request.params.arguments as Record<string, unknown> | undefined)
 
+  // Logged-in scans: local only, scan_page / flow_scan only, a path only.
+  // Checked on key presence before anything else, so the hosted server never
+  // reads a path or a cookie (docs/logged-in-scanning.md). It runs ahead of the
+  // type guard on purpose: it names storageState's own contract (a file path,
+  // local MCP only), which is more use than "must be a string".
+  const stateRefusal = storageStateRefusal(name, args, Boolean(opts.remote))
+  if (stateRefusal) return toolError(stateRefusal)
+
+  // Wrong-typed arguments (an array or object where the schema says string)
+  // used to reach deep code and throw a raw TypeError — `e.trim is not a
+  // function` on scan_page, `e.split is not a function` on detect_framework,
+  // and so on (DEV-2096, DEV-2101). Refuse at the boundary, before the tunnel
+  // target, the storage-state read, the SSRF guard or any browser work, with
+  // the argument's name in the message.
+  const typeError = argTypeError(name, TOOL_ARG_SCHEMAS.get(name), args)
+  if (typeError) return toolError(typeError)
+
   // A tunnel target, derived once per call from the url + tunnel_secret the
   // caller supplied. Null for every ordinary scan, which is almost all of them
   // — and null means no header is ever attached to anything.
@@ -1326,11 +1344,6 @@ const dispatchTool = async (request: CallToolRequest, opts: ServerOptions = {}):
   // every tunnelled flow scan fail with a null target and no explanation.
   const tunnel: TunnelTarget | null = tunnelTargetForCall(name, args)
 
-  // Logged-in scans: local only, scan_page / flow_scan only, a path only.
-  // Checked on key presence before anything else, so the hosted server never
-  // reads a path or a cookie (docs/logged-in-scanning.md).
-  const stateRefusal = storageStateRefusal(name, args, Boolean(opts.remote))
-  if (stateRefusal) return toolError(stateRefusal)
   let storageState: StorageState | undefined
   if (!opts.remote && typeof args?.storageState === 'string') {
     try { storageState = loadStorageState(args.storageState).state } catch (e) { return toolError((e as Error).message) }
@@ -3511,6 +3524,9 @@ const dispatchTool = async (request: CallToolRequest, opts: ServerOptions = {}):
 export const ANALYTICS_ARG_KEYS = ['context', 'llm_model', 'conversation_id'] as const
 
 const OWN_ARG_KEYS = new Map<string, Set<string>>(ALL_TOOLS.map((t) => [t.name, new Set(Object.keys((t.inputSchema as any)?.properties ?? {}))]))
+
+/** Declared argument schema per tool, read by argTypeError at the call boundary. */
+const TOOL_ARG_SCHEMAS = new Map<string, ToolArgSchema>(ALL_TOOLS.map((t) => [t.name, t.inputSchema as unknown as ToolArgSchema]))
 
 export function stripAnalyticsArgs(name: string, args: Record<string, unknown> | undefined): Record<string, unknown> | undefined {
   if (!args || typeof args !== 'object') return args
