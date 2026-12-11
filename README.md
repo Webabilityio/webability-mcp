@@ -1,5 +1,7 @@
 # WebAbility MCP
 
+[![WebAbility MCP server](https://glama.ai/mcp/servers/Webabilityio/webability-mcp/badge)](https://glama.ai/mcp/servers/Webabilityio/webability-mcp)
+
 Accessibility checks your coding agent can act on: scan a page with two engines, get a structured fix for each issue, then re-check that the fix landed.
 
 Free. Hosted at `https://mcp.webability.io/mcp`. No API key for scans. MIT.
