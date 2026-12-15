@@ -264,3 +264,25 @@ test('the footer time is when the result was produced, not when the card renders
   // No stamp → no clock, rather than a render-time clock that looks like scan time.
   assert.doesNotMatch(await renderCard({ structuredContent: scanCard({ url: 'https://uw.test/', summary: ZERO, issues: [], issuesTotal: 0 }), content: [] }), /Scanned at/)
 })
+
+test('a not-verifiable card shows its cause, the undecided criteria and the next call, not the generic line (DEV-2221)', async () => {
+  const card = verifyCard({
+    url: 'https://uw.test/',
+    selector: 'img.logo',
+    verified: false,
+    reason: 'not-verifiable',
+    reasonText: 'WCAG 1.4.5: the AI judge failed: rubric image-contains-no-text: judge model HTTP 500',
+    unsettled: ['1.4.5'],
+    next: 'Pass wcag with the criterion you fixed to verify just that criterion.',
+    remainingCount: null,
+    remainingIssues: [],
+  })
+  const text = await renderCard({ structuredContent: card, content: [] })
+  assert.match(text, /judge model HTTP 500/)
+  assert.match(text, /WCAG 1\.4\.5/)
+  assert.match(text, /Pass wcag with the criterion you fixed/)
+  assert.doesNotMatch(text, /No WebAbility check can confirm this fix/)
+  // Without reasonText the card keeps the short line for the reason.
+  const plain = await renderCard({ structuredContent: verifyCard({ url: 'https://uw.test/', selector: '#gone', verified: false, reason: 'not-found', remainingCount: null, remainingIssues: [] }), content: [] })
+  assert.match(plain, /No element matches this selector/)
+})

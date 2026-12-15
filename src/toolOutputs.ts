@@ -162,7 +162,9 @@ export const SCAN_CARD_SCHEMA: ObjectSchema = {
  * refusal (not-found, invalid-selector, not-verifiable, unsupported-selector,
  * unknown rule) still returns a card — `verified: false` + `reason` — so a
  * caller never has to parse prose to learn the verdict. `remainingCount` is
- * null when nothing was checked, 0 when the fix held.
+ * null when nothing was checked, 0 when the fix held. A refusal also carries
+ * `reasonText`; a not-verifiable verdict from undecided findings names them in
+ * `unsettled` and the call that can still verify the fix in `next`.
  */
 export const VERIFY_CARD_SCHEMA: ObjectSchema = {
   type: 'object',
@@ -176,6 +178,9 @@ export const VERIFY_CARD_SCHEMA: ObjectSchema = {
         wcag: { type: 'string' },
         verified: { type: 'boolean' },
         reason: { type: 'string' },
+        reasonText: { type: 'string' },
+        unsettled: { type: 'array', items: { type: 'string' } },
+        next: { type: 'string' },
         remainingCount: { type: ['number', 'null'] },
         remaining: {
           type: 'array',

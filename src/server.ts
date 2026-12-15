@@ -12,7 +12,7 @@ import { resolveVerifyFixArgs, verifyFixTargetUrl, VERIFY_FIX_URL_KEYS } from '.
 import { resolveGetRulesArgs, ruleIdMatches } from './getRulesArgs.js'
 import { runEngine, type EngineResult } from '@webability/core/engine'
 import { installOwnWidgetRoute, sessionPage } from './enginePage.js'
-import { scan, verifyFixRefusal, REASON_TEXT, getContrastRatio, extractSiteTheme, VIEWPORT_SIZES, type JudgeOptions } from '@webability/core'
+import { scan, criteriaOfRule, verifyFixRefusal, REASON_TEXT, getContrastRatio, extractSiteTheme, VIEWPORT_SIZES, type JudgeOptions } from '@webability/core'
 import { contrastLaunchesBrowser, contrastPalette } from './contrastPalette.js'
 
 import { isTunnelUrl, parseTunnelTarget, type TunnelTarget, tunnelBlockHint, tunnelHeadersFor } from './tunnelAuth'
@@ -1867,20 +1867,21 @@ const dispatchTool = async (request: CallToolRequest, opts: ServerOptions = {}):
     // read as VERIFIED), a criterion no engine can fail, a piercing selector.
     const isCriterion = (s: string) => /^\d+(\.\d+)*$/.test(s.trim())
     const normRule = (s: string) => s.trim().toLowerCase().replace(/-/g, '_')
-    const unverified = (reason: keyof typeof REASON_TEXT, text: string, opts2: { reasonText?: string; isError?: boolean; setup?: InteractionOutcome[] } = {}) => {
+    const unverified = (reason: keyof typeof REASON_TEXT, text: string, opts2: { reasonText?: string; isError?: boolean; setup?: InteractionOutcome[]; unsettled?: string[]; next?: string } = {}) => {
       const reasonText = opts2.reasonText ?? REASON_TEXT[reason]
+      const extra = { ...(opts2.unsettled?.length ? { unsettled: opts2.unsettled } : {}), ...(opts2.next ? { next: opts2.next } : {}) }
       return {
-        structuredContent: verifyCard({ url, selector, wcag, verified: false, reason, remainingCount: null, remainingIssues: [], at: new Date().toISOString() }),
+        structuredContent: verifyCard({ url, selector, wcag, verified: false, reason, reasonText, ...extra, remainingCount: null, remainingIssues: [], at: new Date().toISOString() }),
         content: [
           { type: 'text', text },
-          { type: 'text', text: '```json\n' + JSON.stringify({ url, selector, ...(wcag ? { wcag } : {}), verified: false, reason, reasonText, remainingCount: null, remainingIssues: [], ...(opts2.setup?.length ? { setup: opts2.setup } : {}) }, null, 2) + '\n```' },
+          { type: 'text', text: '```json\n' + JSON.stringify({ url, selector, ...(wcag ? { wcag } : {}), verified: false, reason, reasonText, ...extra, remainingCount: null, remainingIssues: [], ...(opts2.setup?.length ? { setup: opts2.setup } : {}) }, null, 2) + '\n```' },
         ],
         ...(opts2.isError ? { isError: true } : {}),
       }
     }
 
     const refusal = await verifyFixRefusal(wcag, selector, undefined, { judge: !!judgeFor(opts) })
-    if (refusal) return unverified(refusal.reason, refusal.text, { isError: refusal.isError })
+    if (refusal) return unverified(refusal.reason, refusal.text, { isError: refusal.isError, ...(refusal.reasonText ? { reasonText: refusal.reasonText } : {}) })
 
     try {
       // Re-scan scoped to the fixed element only — a focused, fast check rather
@@ -1970,15 +1971,16 @@ const dispatchTool = async (request: CallToolRequest, opts: ServerOptions = {}):
       const scopeWarning = (result.engineWarnings ?? []).find((w: string) => w.startsWith('scope:root-miss') || w.startsWith('scope:invalid-selector'))
       if (scopeWarning) {
         const reason = scopeWarning.startsWith('scope:root-miss') ? 'not-found' : 'invalid-selector'
+        const reasonText = reason === 'not-found' ? REASON_TEXT['not-found'] : 'not a valid CSS selector'
         const text =
           reason === 'not-found'
             ? `UNVERIFIED: \`${selector}\` matches no element at ${url} (${REASON_TEXT['not-found']}), so nothing was checked. The selector is resolved in the main document only: an element inside an iframe or shadow root is not reachable. If your fix changed the element's class/id, pass its current selector. If the fix removed the element, a selector cannot verify it — re-run scan_page and confirm the issue is no longer listed.`
             : `UNVERIFIED: \`${selector}\` is not a valid CSS selector, so the check could not be scoped to an element. Pass a valid selector (scan_page returns one per issue).`
         return {
-          structuredContent: verifyCard({ url, selector, wcag, verified: false, reason, remainingCount: null, remainingIssues: [], at: new Date().toISOString() }),
+          structuredContent: verifyCard({ url, selector, wcag, verified: false, reason, reasonText, remainingCount: null, remainingIssues: [], at: new Date().toISOString() }),
           content: [
             { type: 'text', text },
-            { type: 'text', text: '```json\n' + JSON.stringify({ url, selector, ...(wcag ? { wcag } : {}), verified: false, reason, ...(reason === 'not-found' ? { reasonText: REASON_TEXT['not-found'] } : {}), remainingCount: null, remainingIssues: [] }, null, 2) + '\n```' },
+            { type: 'text', text: '```json\n' + JSON.stringify({ url, selector, ...(wcag ? { wcag } : {}), verified: false, reason, reasonText, remainingCount: null, remainingIssues: [] }, null, 2) + '\n```' },
           ],
         }
       }
@@ -2000,12 +2002,34 @@ const dispatchTool = async (request: CallToolRequest, opts: ServerOptions = {}):
       // rules on it. If the judge did not run (no key, WEBABILITY_JUDGE=off), failed,
       // or stayed silent, absence of findings proves nothing: refuse.
       const unsettled: string[] = result.unsettled?.wcag ?? []
+      // A rule id is checked against the criteria it can fail; one whose
+      // criteria cannot be read covers every unsettled criterion (fail closed).
+      const ruleScs = wcag && !isCriterion(wcag) ? await criteriaOfRule(wcag) : []
+      const touches = (sc: string) => (!wcag ? true : isCriterion(wcag) ? sc.includes(wcag.trim()) : ruleScs.length === 0 || ruleScs.includes(sc))
       if (resolved && unsettled.length) {
-        if (!wcag || !isCriterion(wcag) || unsettled.some((sc: string) => sc.includes(wcag.trim()))) {
+        if (unsettled.some(touches)) {
+          // The caller reads the card, not the prose (Claude Code shows
+          // structuredContent): name the undecided criteria, say why nothing
+          // decided them, and give the call that can still verify the fix.
+          // Recorded 2026-12-11: three selector-only calls answered a bare
+          // "not-verifiable" because 1.4.5 got a judge HTTP error, while the
+          // 1.1.1 / 4.1.2 the agent had fixed were clean.
+          const inScope = unsettled.filter(touches)
+          const judgeOn = !!judgeFor(opts)
+          const judgeErrors = (result.engineWarnings ?? []).filter((w: string) => /judge|rubric|contrast agent/i.test(w)).slice(0, 3).map((w: string) => (w.length > 160 ? w.slice(0, 159) + '…' : w))
+          const why = !judgeOn
+            ? 'the AI judge is off (a local install turns it on with OPENROUTER_API_KEY)'
+            : judgeErrors.length
+              ? `the AI judge failed: ${judgeErrors.join('; ')}`
+              : 'the AI judge gave no verdict'
+          const scs = inScope.map((sc) => `WCAG ${sc}`).join(', ')
+          const next = wcag
+            ? `Re-run once the AI judge answers; ${scs} cannot be verified without it.`
+            : `Pass wcag with the criterion or rule id you fixed (from scan_page) to verify just that criterion; ${scs} needs a working AI judge.`
           return unverified(
             'not-verifiable',
-            `UNVERIFIED: \`${selector}\` has a finding${wcag ? ` for WCAG ${wcag}` : ''} that only the AI judge can settle, and no verdict was reached (judge off, unreachable or silent). A clean result would prove nothing. Re-run with the AI judge on (a local install needs OPENROUTER_API_KEY).`,
-            { reasonText: 'a finding in scope needed the AI judge and got no verdict' },
+            `UNVERIFIED: \`${selector}\` at ${url} has ${inScope.length === 1 ? 'a criterion' : 'criteria'} only the AI judge can decide (${scs}), and ${why}. ${wcag ? '' : 'No violation the engines decide remains on the element, but a criterion nobody decided is not a pass. '}${next}`,
+            { reasonText: `${scs}: ${why}`, unsettled: inScope, next },
           )
         }
       }

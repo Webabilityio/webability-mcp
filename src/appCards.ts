@@ -96,6 +96,12 @@ export type VerifyCard = {
   wcag?: string
   verified: boolean
   reason?: string
+  /** Why the verdict is what it is, for callers that read only the card (Claude Code shows structuredContent). */
+  reasonText?: string
+  /** WCAG criteria in scope that no engine or judge decided (reason not-verifiable). */
+  unsettled?: string[]
+  /** The call that can still verify the fix, when there is one. */
+  next?: string
   remainingCount: number | null
   remaining: Array<{ type?: string; wcag?: string; impact?: string; message?: string }>
 }
@@ -128,7 +134,7 @@ export function scanCard(p: { url: string; summary: Summary; issues: readonly Fi
   }
 }
 
-export function verifyCard(p: { url: string; selector: string; wcag?: string; verified: boolean; reason?: string; remainingCount: number | null; remainingIssues: readonly Finding[]; at?: string }): VerifyCard {
+export function verifyCard(p: { url: string; selector: string; wcag?: string; verified: boolean; reason?: string; reasonText?: string; unsettled?: readonly string[]; next?: string; remainingCount: number | null; remainingIssues: readonly Finding[]; at?: string }): VerifyCard {
   return {
     kind: 'verify',
     ...(p.at ? { at: p.at } : {}),
@@ -137,6 +143,9 @@ export function verifyCard(p: { url: string; selector: string; wcag?: string; ve
     ...(p.wcag ? { wcag: p.wcag } : {}),
     verified: p.verified,
     ...(p.reason ? { reason: p.reason } : {}),
+    ...(p.reasonText ? { reasonText: p.reasonText } : {}),
+    ...(p.unsettled?.length ? { unsettled: [...p.unsettled] } : {}),
+    ...(p.next ? { next: p.next } : {}),
     remainingCount: p.remainingCount,
     remaining: p.remainingIssues.slice(0, TOP_REMAINING).map((i) => ({ type: i.type, wcag: i.wcag, impact: i.impact, message: clip(i.message, 160) })),
   }
@@ -233,13 +242,15 @@ button:focus-visible,a:focus-visible{outline:3px solid var(--brand);outline-offs
 
   function verify(d){
     var pill = d.verified ? '<span class="pill good">Verified</span>' : d.reason ? '<span class="pill warn">Not checked</span>' : '<span class="pill bad">Not resolved</span>';
-    var why = { 'not-found': 'No element matches this selector.', 'invalid-selector': 'The selector is not valid CSS.', 'not-verifiable': 'No WebAbility check can confirm this fix.', 'unsupported-selector': 'Selectors that cross a shadow root or iframe cannot be checked.', 'unknown_rule': 'Not a known rule id.' }[d.reason];
+    var why = d.reasonText ? cap(d.reasonText) + '.' : { 'not-found': 'No element matches this selector.', 'invalid-selector': 'The selector is not valid CSS.', 'not-verifiable': 'No WebAbility check can confirm this fix.', 'unsupported-selector': 'Selectors that cross a shadow root or iframe cannot be checked.', 'unknown_rule': 'Not a known rule id.' }[d.reason];
     var h = head('Fix verification') +
       '<div class="top"><div><div class="sub">' + esc(short(d.url)) + '</div><div class="big"><code style="font-size:20px">' + esc(d.selector) + '</code></div>' +
       (why ? '<div class="sub">' + esc(why) + '</div>' : '') + '</div>' + pill + '</div>' +
       '<div class="grid three"><div><div class="k">Criterion</div><div class="v">' + esc(d.wcag || 'All rules') + '</div></div>' +
       '<div><div class="k">Remaining</div><div class="v">' + (d.remainingCount == null ? '—' : n(d.remainingCount)) + '</div></div>' +
       '<div><div class="k">Result</div><div class="v">' + (d.verified ? 'Fixed' : d.reason ? 'Unverified' : 'Still failing') + '</div></div></div>';
+    if ((d.unsettled || []).length) h += '<div class="sub"><span class="k">Undecided</span> ' + esc(d.unsettled.map(function(sc){ return 'WCAG ' + sc; }).join(', ')) + '</div>';
+    if (d.next) h += '<div class="sub"><span class="k">Next</span> ' + esc(d.next) + '</div>';
     if ((d.remaining || []).length) {
       h += '<table><caption>Remaining issues</caption><thead><tr><th scope="col">Issue</th><th scope="col">WCAG</th><th scope="col">Impact</th></tr></thead><tbody>' +
         d.remaining.map(function(i){ return '<tr><td>' + esc(cap(i.message) || label(i.type)) + '</td><td>' + esc(i.wcag) + '</td><td>' + esc(cap(i.impact)) + '</td></tr>'; }).join('') + '</tbody></table>';

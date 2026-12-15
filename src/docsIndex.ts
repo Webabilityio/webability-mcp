@@ -92,7 +92,7 @@ export const DOCS: DocEntry[] = [
       'verified: true requires the selector to match at least one element AND the criterion to be one the DOM engines check. The tool fails closed — a blocked page (bot challenge, HTTP error) is unverified, never a pass.',
       'reasons:',
       '- not-found — the selector matched no elements. Pass the element\'s current selector, or re-run scan_page if the fix removed the element.',
-      '- not-verifiable — the criterion is outside the DOM engines (only the AI judge settles it, and it did not run or gave no verdict).',
+      '- not-verifiable — the criterion is outside the DOM engines, or a criterion in scope needs the AI judge and it was off, failed or gave no verdict. The card names those criteria in unsettled[] and the cause in reasonText. With no wcag every criterion on the element is in scope: pass wcag with the criterion you fixed to verify just that one.',
       '- unsupported-selector — shadow-DOM (>>>) and iframe selectors are not supported; re-scan the page instead.',
       'For a whole page, diff_scan compares a baseline scan with the current one and reports fixed / new / remaining / unstable. Check new[] before calling a difference a regression: findings are matched by rule + element, so a changed class or id reads as both fixed and new.',
       'A visual-tier finding needs visual_audit or a human check; verify_fix only covers the DOM engines.',
