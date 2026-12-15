@@ -54,6 +54,12 @@ test('hosted check_install forwards the caller and preserves MCP states, evidenc
     assert.equal(unknown.isError, true)
     assert.ok(!('state' in (unknown.structuredContent ?? {})))
     assert.match(JSON.stringify(unknown.content), /HTTP 502.*Could not open the page.*Try again/)
+    // DEV-2220: the API answers check_failed with 422 so Cloudflare keeps the body.
+    response = Response.json(failure, { status: 422 })
+    const failed = await call(target)
+    assert.equal(failed.isError, true)
+    assert.ok(!('state' in (failed.structuredContent ?? {})))
+    assert.match(JSON.stringify(failed.content), /HTTP 422.*Could not open the page.*Try again.*Retry the check/)
     fetch.mock.restore()
   }
 })
@@ -90,7 +96,7 @@ test('CLI writes complete diagnoses to stdout and failures to stderr with distin
     assert.deepEqual(JSON.parse(result.stdout), body)
   }
   for (const [httpStatus, payload, message] of [
-    [400, failure, /HTTP 400/], [429, failure, /at least one minute/], [502, failure, /HTTP 502.*Retry/],
+    [400, failure, /HTTP 400/], [429, failure, /at least one minute/], [502, failure, /HTTP 502.*Retry/], [422, failure, /HTTP 422.*Could not open the page.*Retry/],
     [200, { ...diagnosis('installed'), evidence: [] }, /Invalid check-install response/],
     [200, { ...diagnosis('installed'), state: 'unknown' }, /Invalid check-install response/],
   ] as const) {

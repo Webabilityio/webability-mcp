@@ -65,7 +65,11 @@ export async function checkInstallApi(url: string, token?: string): Promise<Diag
   const body: unknown = await response.json().catch(() => undefined)
   if (response.status !== 200) {
     const guidance = record(body) ? [body.sentence, body.nextStep].filter(v => typeof v === 'string').join(' ') : ''
-    const retry = response.status === 429 ? 'Wait at least one minute before retrying.' : response.status === 502 ? 'Retry the check.' : ''
+    // The API answers a check it could not finish with 422 check_failed (502 before
+    // 2026-12-15: Cloudflare replaced that body, DEV-2220). A 502 now means the
+    // gateway, so it is still worth a retry.
+    const checkFailed = response.status === 422 && record(body) && body.error === 'check_failed'
+    const retry = response.status === 429 ? 'Wait at least one minute before retrying.' : checkFailed || response.status === 502 ? 'Retry the check.' : ''
     throw new Error([`HTTP ${response.status}`, guidance, retry].filter(Boolean).join(' '))
   }
   if (!diagnostic(body)) throw new Error('Invalid check-install response. Retry the check.')
