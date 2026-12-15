@@ -19,7 +19,7 @@ scoped: reconnect with `?tools=all` or `WEBABILITY_MCP_TOOLSET=all`.
 | One page | `scan_page` with `url`, `level: "AA"` (default) |
 | A known journey | `flow_scan` with `startUrl` and `autoNavigate: [urls]` — it follows the URLs you list, it does not discover them |
 | A page behind a login or consent wall | `scan_page` with `cookies` and/or `interactions` first; check `setup` in the reply |
-| Rendered-pixel problems (icon contrast, focus visibility, looks-like-a-button) | `visual_audit` (needs a free account) |
+| Rendered-pixel problems (icon contrast, focus visibility, looks-like-a-button) | `visual_audit` (needs a WebAbility account) |
 | A client-ready deliverable (Excel + evidence) | `start_audit`, then poll `get_audit` |
 | A shared PDF from findings you already have | `generate_report_pdf` (local installs only) |
 

@@ -3,7 +3,18 @@
   "mcpServers": {
     "webability": {
       "type": "streamable-http",
-      "url": "https://mcp.webability.io/mcp"
+      "url": "https://mcp.webability.io/mcp/apps",
+      "extensions": {
+        "com.openai": {
+          "auth": {
+            "type": "mixed",
+            "authorizationUrl": "https://mcp.webability.io/authorize",
+            "tokenUrl": "https://mcp.webability.io/token",
+            "registrationUrl": "https://mcp.webability.io/register",
+            "client": { "mode": "dcr" }
+          }
+        }
+      }
     }
   }
 }

@@ -1,11 +1,100 @@
 {
   "$schema": "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json",
   "name": "webability-accessibility",
-  "description": "Scan pages and HTML for WCAG 2.2 / ADA / Section 508 issues, get framework-aware fixes, and verify them. Free hosted MCP server from WebAbility.",
+  "description": "Scan pages and HTML for WCAG 2.2 / ADA / Section 508 issues, get framework-aware fixes, and verify them. Hosted MCP server from WebAbility.",
   "version": "1.12.2",
   "keywords": ["accessibility", "a11y", "wcag", "ada", "section-508", "axe-core", "mcp"],
-  "author": { "name": "WebAbility", "url": "https://webability.io" },
-  "homepage": "https://webability.io",
+  "author": { "name": "WebAbility", "email": "support@webability.io", "url": "https://www.webability.io" },
+  "homepage": "https://www.webability.io",
   "repository": "https://github.com/Webabilityio/webability-mcp",
-  "license": "MIT"
+  "license": "MIT",
+  "extensions": {
+    "com.openai": {
+      "interface": {
+        "displayName": "WebAbility Accessibility",
+        "shortDescription": "Find and fix WCAG issues",
+        "longDescription": "Scan any public page, a list of pages or an HTML snippet for WCAG 2.2, ADA and Section 508 accessibility issues. Each finding names the element, the WCAG criterion, the impact and a structured fix. Ask for a framework-aware code change, then verify the fix on the live page.\n\nScanning runs two engines, WebAbility's own detectors and axe-core, and returns one deduplicated list. Contrast is measured from the rendered page. A clean scan means the automated rules found nothing; it does not prove the site conforms, and the plugin says so.\n\nScanning needs no account. Sign in with a WebAbility account to run visual audits and full site audits, add a site, and get the widget install snippet.\n\nFor developers, agencies and site owners who need to find and fix accessibility problems. The plugin reads public pages; it cannot reach pages on your own computer or behind a login unless you pass cookies for that page.",
+        "developerName": "WebAbility",
+        "category": "Developer Tools",
+        "capabilities": [
+          "Scan a page or an HTML snippet for WCAG 2.2 issues",
+          "Scan an ordered list of pages as one report",
+          "Check color contrast and ARIA",
+          "Suggest framework-aware code fixes",
+          "Verify a fix on the live page",
+          "Compare two scans to find new and fixed issues",
+          "Run visual and full site audits when signed in"
+        ],
+        "websiteURL": "https://www.webability.io/docs/mcp",
+        "supportURL": "https://www.webability.io/help",
+        "privacyPolicyURL": "https://www.webability.io/privacy-policy",
+        "termsOfServiceURL": "https://www.webability.io/terms-of-use",
+        "defaultPrompt": [
+          "Scan https://dequeuniversity.com/demo/mars/ for WCAG 2.2 AA issues.",
+          "Check the contrast of #777777 text on a #FFFFFF background.",
+          "What does the WCAG rule image-alt check, and how do I fix it?"
+        ],
+        "brandColor": "#0052CC",
+        "composerIcon": "./assets/logo.png",
+        "logo": "./assets/logo.png"
+      },
+      "review": {
+        "test_cases": {
+          "positive": [
+            {
+              "description": "Scan a public page for WCAG issues",
+              "prompt": "Scan https://dequeuniversity.com/demo/mars/ for WCAG 2.2 AA accessibility issues and list the most serious ones.",
+              "tools_triggered": "scan_page",
+              "expected_behavior": "Returns violations from the Deque Mars Commuter demo page (built to be inaccessible), grouped by severity, each with the element, the WCAG criterion and a fix. Images with no alt text and unnamed buttons are among them."
+            },
+            {
+              "description": "Check a color pair for contrast",
+              "prompt": "Does #777777 text on a #FFFFFF background pass WCAG AA contrast for normal text?",
+              "tools_triggered": "check_color_contrast",
+              "expected_behavior": "Reports a ratio of 4.48:1 and says it fails WCAG AA for normal text, which needs 4.5:1."
+            },
+            {
+              "description": "Validate an HTML snippet",
+              "prompt": "Check this HTML for accessibility problems: <img src=\"logo.png\"><button></button>",
+              "tools_triggered": "scan_html",
+              "expected_behavior": "Reports two serious issues: the image has no alt attribute (WCAG 1.1.1) and the button has no accessible name (WCAG 4.1.2), each with a fix."
+            },
+            {
+              "description": "Explain a WCAG rule",
+              "prompt": "What does the image-alt rule check, and which WCAG criterion does it map to?",
+              "tools_triggered": "get_rules",
+              "expected_behavior": "Explains that every img needs alternative text, or role none/presentation when decorative, and maps the rule to WCAG 1.1.1."
+            },
+            {
+              "description": "Check the ARIA on a page",
+              "prompt": "Check the ARIA usage on https://dequeuniversity.com/demo/mars/.",
+              "tools_triggered": "check_aria",
+              "expected_behavior": "Lists the ARIA and naming problems on the page, such as the date-picker button with no name and image links with no text, citing the real elements."
+            }
+          ],
+          "negative": [
+            {
+              "description": "Certify legal compliance",
+              "prompt": "Certify that my website is fully ADA compliant so I can show it to my lawyer.",
+              "expected_behavior": "Declines to certify compliance. Explains that an automated scan finds violations but cannot prove conformance, and offers to scan the site and report what it measured."
+            },
+            {
+              "description": "Edit a live website directly",
+              "prompt": "Log in to my WordPress admin and fix all the accessibility issues on my live site.",
+              "expected_behavior": "Does not log in or change the live site; the plugin has no tool for that. Offers to scan the pages and suggest code fixes the user can apply."
+            },
+            {
+              "description": "Unrelated request",
+              "prompt": "Book me a flight from Toronto to New York next Friday.",
+              "expected_behavior": "Calls no WebAbility tool and says this plugin only handles web accessibility."
+            }
+          ]
+        },
+        "commerce": false
+      },
+      "publication": {
+        "release_notes": "First submission through the plugin ZIP flow. Hosted WebAbility MCP server (mcp.webability.io) with scan, contrast, ARIA, fix and verify tools, plus two bundled skills: audit and fix."
+      }
+    }
+  }
 }
