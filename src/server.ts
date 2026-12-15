@@ -57,7 +57,8 @@ const execFileAsync = promisify(execFile)
 const API_URL = apiBaseUrl()
 
 /** AI-judge options for this request (see judgeConfig.ts). Undefined = judge skipped. */
-const judgeFor = (opts: ServerOptions) => judgeOptionsFromEnv({ remote: opts.remote, anonymous: opts.anonymous, authToken: opts.authToken, apiUrl: API_URL })
+const judgeFor = (opts: ServerOptions) =>
+  judgeOptionsFromEnv({ remote: opts.remote, anonymous: opts.anonymous, authToken: opts.authToken, ...(opts.remote || opts.anonymous ? {} : { localToken: opts.authToken || resolveAuthToken() }), apiUrl: API_URL })
 
 /** Descending severity sort (highest-impact first). Stable, non-mutating. Runs BEFORE the RESULT_CAP so a cap never drops criticals. */
 function bySeverityDesc<T extends { impact?: string }>(list: readonly T[]): T[] {
@@ -2018,7 +2019,7 @@ const dispatchTool = async (request: CallToolRequest, opts: ServerOptions = {}):
           const judgeOn = !!judgeFor(opts)
           const judgeErrors = (result.engineWarnings ?? []).filter((w: string) => /judge|rubric|contrast agent/i.test(w)).slice(0, 3).map((w: string) => (w.length > 160 ? w.slice(0, 159) + '…' : w))
           const why = !judgeOn
-            ? 'the AI judge is off (a local install turns it on with OPENROUTER_API_KEY)'
+            ? 'the AI judge is off (a local install turns it on when signed in: `webability login` or WEBABILITY_API_KEY)'
             : judgeErrors.length
               ? `the AI judge failed: ${judgeErrors.join('; ')}`
               : 'the AI judge gave no verdict'

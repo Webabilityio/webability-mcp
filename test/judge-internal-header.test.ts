@@ -7,11 +7,13 @@
  * bearer, so without the header every one of them was judged by nobody.
  *
  * Local (stdio/npm) installs never send the header: they never hold the
- * secret, and they talk to their own model endpoint, not the platform.
+ * secret. Signed in, they reach the platform judge with their own bearer;
+ * with their own endpoint configured, they talk to that endpoint.
  *
  * A local stub stands in for the platform and the model; the real scan_html
  * tool runs end to end.
  */
+import './isolate-login.ts'
 process.env.WEBABILITY_SCAN_TELEMETRY = 'off'
 process.env.WEBABILITY_SCAN_LOG = 'off'
 
@@ -64,6 +66,9 @@ beforeEach(() => {
   calls.length = 0
   delete process.env.MCP_TRIAL_INTERNAL_SECRET
   delete process.env.OPENROUTER_API_KEY
+  delete process.env.WEBABILITY_JUDGE
+  delete process.env.WEBABILITY_JUDGE_API_KEY
+  delete process.env.WEBABILITY_API_KEY
 })
 
 async function scanHtml(opts: Parameters<typeof createServer>[0]) {
@@ -102,19 +107,37 @@ test('hosted, secret not configured: no x-mcp-internal header (bearer still sent
   assert.equal(judgeCalls()[0].headers.authorization, 'Bearer user-token-abc')
 })
 
-test('local install: never sends x-mcp-internal, even if the env var happens to be set', async () => {
+test('local install with its own endpoint: never sends x-mcp-internal, even if the env var happens to be set', async () => {
   process.env.MCP_TRIAL_INTERNAL_SECRET = SECRET
-  process.env.OPENROUTER_API_KEY = 'local-operator-key'
+  process.env.WEBABILITY_JUDGE_API_KEY = 'local-operator-key'
   await scanHtml({})
-  assert.equal(judgeCalls().length, 0, 'local never calls the platform judge')
+  assert.equal(judgeCalls().length, 0, 'an own endpoint replaces the platform judge')
   assert.equal(calls.length, 1, 'local calls its own model endpoint')
   assert.equal(calls[0].path, '/v1/chat/completions')
   assert.equal(calls[0].headers['x-mcp-internal'], undefined)
   assert.equal(calls[0].headers.authorization, 'Bearer local-operator-key')
 })
 
+test('local install, signed in: the platform judge (Morph on our side) gets the user bearer, never x-mcp-internal', async () => {
+  process.env.MCP_TRIAL_INTERNAL_SECRET = SECRET
+  process.env.WEBABILITY_API_KEY = 'local-user-token'
+  await scanHtml({})
+  assert.equal(judgeCalls().length, 1, 'a signed-in local install is judged by the platform')
+  assert.equal(judgeCalls()[0].headers.authorization, 'Bearer local-user-token')
+  assert.equal(judgeCalls()[0].headers['x-mcp-internal'], undefined)
+  assert.equal(calls.filter((c) => c.path === '/v1/chat/completions').length, 0, 'no direct model call')
+})
+
+test('local install: OPENROUTER_API_KEY alone no longer turns a judge on (DEV-2222)', async () => {
+  process.env.OPENROUTER_API_KEY = 'leftover-openrouter-key'
+  await scanHtml({})
+  assert.equal(calls.length, 0, 'no model or platform call without a sign-in or an own endpoint')
+  assert.equal(judgeOptionsFromEnv({ remote: false, apiUrl: 'https://api.webability.io' }, { OPENROUTER_API_KEY: 'k' } as NodeJS.ProcessEnv), undefined)
+  assert.equal(judgeOptionsFromEnv({ remote: false, apiUrl: 'https://api.webability.io' }, { WEBABILITY_JUDGE_API_KEY: 'k' } as NodeJS.ProcessEnv), undefined, 'an own key needs its base URL: there is no default provider')
+})
+
 test('judgeOptionsFromEnv: internalSecret only in remote mode', () => {
-  const env = { MCP_TRIAL_INTERNAL_SECRET: SECRET, OPENROUTER_API_KEY: 'k' } as NodeJS.ProcessEnv
+  const env = { MCP_TRIAL_INTERNAL_SECRET: SECRET, WEBABILITY_JUDGE_API_KEY: 'k', WEBABILITY_JUDGE_BASE_URL: 'http://127.0.0.1:1/v1' } as NodeJS.ProcessEnv
   assert.equal(judgeOptionsFromEnv({ remote: true, apiUrl: 'https://api.webability.io' }, env)?.internalSecret, SECRET)
   assert.equal(judgeOptionsFromEnv({ remote: false, apiUrl: 'https://api.webability.io' }, env)?.internalSecret, undefined)
   assert.equal(judgeOptionsFromEnv({ remote: true, apiUrl: 'https://api.webability.io' }, { MCP_TRIAL_INTERNAL_SECRET: '  ' } as NodeJS.ProcessEnv)?.internalSecret, undefined, 'blank secret = not configured')
@@ -134,7 +157,11 @@ test('judgeOptionsFromEnv: hosted callers are judged under a per-account cache s
   assert.notEqual(scopeFor(undefined, true), a, 'anonymous never reads an account scope')
 })
 
-test('judgeOptionsFromEnv: a local install keeps the unscoped cache', () => {
-  const local = judgeOptionsFromEnv({ remote: false, apiUrl: 'https://api.webability.io' }, { OPENROUTER_API_KEY: 'k' } as NodeJS.ProcessEnv)
-  assert.equal(local?.cacheScope, undefined, 'one operator, one machine: no scope needed')
+test('judgeOptionsFromEnv: a local own endpoint keeps the unscoped cache; a signed-in local install is scoped to its account', () => {
+  const own = judgeOptionsFromEnv({ remote: false, apiUrl: 'https://api.webability.io' }, { WEBABILITY_JUDGE_API_KEY: 'k', WEBABILITY_JUDGE_BASE_URL: 'http://127.0.0.1:1/v1' } as NodeJS.ProcessEnv)
+  assert.equal(own?.cacheScope, undefined, 'one operator, one machine: no scope needed')
+  const signedIn = judgeOptionsFromEnv({ remote: false, localToken: 'secret-user-tok', apiUrl: 'https://api.webability.io' }, {} as NodeJS.ProcessEnv)
+  assert.equal(signedIn?.apiUrl, 'https://api.webability.io')
+  assert.equal(signedIn?.apiToken, 'secret-user-tok')
+  assert.ok(signedIn?.cacheScope && !signedIn.cacheScope.includes('secret-user-tok'))
 })

@@ -7,7 +7,6 @@ process.env.WEBABILITY_SCAN_TELEMETRY = 'off'
 process.env.WEBABILITY_SCAN_LOG = 'off'
 // No judge: the default local install without a key. A needsReview finding is then dropped, never judged.
 process.env.WEBABILITY_JUDGE = 'off'
-delete process.env.OPENROUTER_API_KEY
 
 import assert from 'node:assert/strict'
 import { createServer as createHttpServer, type Server as HttpServer } from 'node:http'

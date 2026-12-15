@@ -104,7 +104,7 @@ It cannot judge if alt text is meaningful or if a custom widget makes sense with
 |---|---|---|
 | Account | None | None for scan tools; free account (OAuth sign-in) for visual and full audits |
 | Scan / fix / verify | Yes (on your machine) | Yes |
-| AI judge for uncertain findings | Off until you set `OPENROUTER_API_KEY` (your key) | On, nothing to set (our key) |
+| AI judge for uncertain findings | On when signed in (`webability login` or `WEBABILITY_API_KEY`), our judge | On, nothing to set (our judge) |
 | `find_source` | Yes | No |
 | `scan_history` / `generate_report_pdf` | Yes | No |
 | `visual_audit` / `start_audit` / `get_audit` | Listed as stubs → connect Full (still free) | Yes — free with your account |
@@ -182,7 +182,7 @@ The scanner judges uncertain findings itself. Text on a gradient or image backgr
 
 **Hosted (`https://mcp.webability.io/mcp`): nothing to set.** The judge runs on our side with our models, for anonymous and signed-in callers alike: the server posts each uncertain finding to WebAbility's API. If our judge is unreachable, the findings it would have settled are dropped, never guessed.
 
-**Local (`npx` / `webability-mcp`): the judge is off until you give it a key.** It is not local inference: your machine calls the model endpoint with your key (OpenRouter, or the `WEBABILITY_JUDGE_BASE_URL` you set). Set `OPENROUTER_API_KEY` to turn it on (vision `anthropic/claude-haiku-4.5`, text-only `deepseek/deepseek-v4-flash`; override with `WEBABILITY_JUDGE_BASE_URL`, `WEBABILITY_JUDGE_VISION_MODEL`, `WEBABILITY_JUDGE_TEXT_MODEL`, budget `WEBABILITY_JUDGE_TIMEOUT_MS`, default 20 s). `WEBABILITY_JUDGE=off` disables it in both modes. Without a key, the model-free verdicts still run (a measured contrast pass, a decorative or 1x1 image, a reduced-motion rule) and land in `judged[]`; findings they cannot settle are dropped.
+**Local (`npx` / `webability-mcp`): the judge runs when you are signed in.** Sign in with `webability login` or set `WEBABILITY_API_KEY` (a free account), and uncertain findings go to the same judge the hosted server uses, within your account's daily quota. To use your own OpenAI-compatible endpoint instead, set both `WEBABILITY_JUDGE_API_KEY` and `WEBABILITY_JUDGE_BASE_URL` (models: `WEBABILITY_JUDGE_VISION_MODEL`, `WEBABILITY_JUDGE_TEXT_MODEL`; budget `WEBABILITY_JUDGE_TIMEOUT_MS`, default 20 s). `OPENROUTER_API_KEY` is no longer read. `WEBABILITY_JUDGE=off` disables the judge in both modes. Signed out, the model-free verdicts still run (a measured contrast pass, a decorative or 1x1 image, a reduced-motion rule) and land in `judged[]`; findings they cannot settle are dropped.
 
 ## Structured fixes (since v1.6.0)
 
@@ -299,7 +299,7 @@ The server also reports one small **telemetry event** per tool call (every tool,
 
 If `POSTHOG_PROJECT_API_KEY` or `POSTHOG_API_KEY` is configured, the server additionally enables PostHog MCP Analytics. This captures MCP usage metadata such as initialize, tools/list, tool name, duration, client name/version, and success/failure. WebAbility strips PostHog's `$mcp_parameters` and `$mcp_response` fields before send, so raw HTML snippets, screenshots, scan responses, and generated code are not sent to PostHog by this integration.
 
-Two tools — `generate_ai_fix` and `visual_audit` — additionally send page content (an HTML snippet or a screenshot) to WebAbility's API so it can call a third-party LLM on your behalf; WebAbility doesn't store that content, but the LLM provider sees it in transit. `generate_report_pdf` (local only) sends the findings you pass it, with their HTML snippets, selectors and the page URL, to WebAbility's API to render the PDF. The AI judge (see Output above) also sends page content for uncertain findings: the page URL, the finding's markup and nearby text, and an element crop. Hosted, it goes to WebAbility's API; local, it goes only to the model endpoint you configured with your own key, and only once you set one. See [PRIVACY.md](./PRIVACY.md) for the full per-tool breakdown and WebAbility's [privacy policy](https://www.webability.io/privacy-policy).
+Two tools — `generate_ai_fix` and `visual_audit` — additionally send page content (an HTML snippet or a screenshot) to WebAbility's API so it can call a third-party LLM on your behalf; WebAbility doesn't store that content, but the LLM provider sees it in transit. `generate_report_pdf` (local only) sends the findings you pass it, with their HTML snippets, selectors and the page URL, to WebAbility's API to render the PDF. The AI judge (see Output above) also sends page content for uncertain findings: the page URL, the finding's markup and nearby text, and an element crop. Hosted, and local when you are signed in, it goes to WebAbility's API (within your account's daily quota when local); with your own endpoint (`WEBABILITY_JUDGE_API_KEY` + `WEBABILITY_JUDGE_BASE_URL`) it goes only there; signed out with no own endpoint, nothing is sent. See [PRIVACY.md](./PRIVACY.md) for the full per-tool breakdown and WebAbility's [privacy policy](https://www.webability.io/privacy-policy).
 
 ## Links
 

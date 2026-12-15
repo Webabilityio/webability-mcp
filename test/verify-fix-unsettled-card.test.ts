@@ -63,19 +63,19 @@ before(async () => {
 after(() => {
   site?.close()
   judge?.close()
-  delete process.env.OPENROUTER_API_KEY
+  delete process.env.WEBABILITY_JUDGE_API_KEY
   delete process.env.WEBABILITY_JUDGE_BASE_URL
   delete process.env.WEBABILITY_JUDGE
 })
 
 function judgeDown() {
   delete process.env.WEBABILITY_JUDGE
-  process.env.OPENROUTER_API_KEY = 'test-key-not-real'
+  process.env.WEBABILITY_JUDGE_API_KEY = 'test-key-not-real'
   process.env.WEBABILITY_JUDGE_BASE_URL = `http://127.0.0.1:${(judge.address() as any).port}/v1`
 }
 function judgeOff() {
   process.env.WEBABILITY_JUDGE = 'off'
-  delete process.env.OPENROUTER_API_KEY
+  delete process.env.WEBABILITY_JUDGE_API_KEY
   delete process.env.WEBABILITY_JUDGE_BASE_URL
 }
 
@@ -101,7 +101,7 @@ test('judge configured but failing, selector only: the card names the undecided 
   assert.match(String(card.reasonText), /HTTP 500/, 'the judge error must reach the caller')
   assert.match(String(card.next), /wcag/, 'the card must say how to verify the criterion that was fixed')
   // The text must not blame a missing key: the key was set and the judge answered 500.
-  assert.doesNotMatch(text, /judge off|needs OPENROUTER_API_KEY/i, text)
+  assert.doesNotMatch(text, /judge is off|judge off/i, text)
   assert.match(text, /1\.4\.5/)
   assert.match(text, /HTTP 500/)
 })

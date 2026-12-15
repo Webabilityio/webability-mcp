@@ -5,7 +5,7 @@
  * judges text-only, and no output ever carries review wording.
  *
  * The model is a local stub of the OpenAI-compatible chat endpoint, reached
- * through the same env the operator would set (OPENROUTER_API_KEY +
+ * through the same env the operator would set (WEBABILITY_JUDGE_API_KEY +
  * WEBABILITY_JUDGE_BASE_URL).
  */
 process.env.WEBABILITY_SCAN_TELEMETRY = 'off'
@@ -58,7 +58,7 @@ before(async () => {
     })
   })
   await new Promise<void>((r) => model.listen(0, '127.0.0.1', () => r()))
-  process.env.OPENROUTER_API_KEY = 'test-key-not-real'
+  process.env.WEBABILITY_JUDGE_API_KEY = 'test-key-not-real'
   process.env.WEBABILITY_JUDGE_BASE_URL = `http://127.0.0.1:${(model.address() as any).port}/v1`
 
   const [c, s] = InMemoryTransport.createLinkedPair()

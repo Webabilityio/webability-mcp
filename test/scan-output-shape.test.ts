@@ -10,7 +10,9 @@
  */
 process.env.WEBABILITY_SCAN_TELEMETRY = 'off'
 process.env.WEBABILITY_SCAN_LOG = 'off'
-delete process.env.OPENROUTER_API_KEY
+// No judge: these suites assert the deterministic output. Env deletes cannot
+// unset a saved `webability login`, which turns the local judge on (DEV-2222).
+process.env.WEBABILITY_JUDGE = 'off'
 
 import assert from 'node:assert/strict'
 import { createServer as createHttpServer, type Server as HttpServer } from 'node:http'
