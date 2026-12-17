@@ -58,6 +58,13 @@ evidence items. API failures produce MCP tool errors without an installation
 state. Local stdio uses the browser on your machine and accepts localhost,
 including a local WordPress installation.
 
+A Shopify store can be password-protected before launch. If the checker reaches
+the Shopify password page, it can only inspect that page. Check again when the
+storefront is public. The CLI exits 2 and MCP returns a tool error. The API
+client recognizes Shopify's hosted `*.myshopify.com/password` URL. Local
+stdio can also recognize a custom-domain password page with Shopify's
+storefront password form.
+
 The [Framer smoke result](docs/check-install-framer-smoke.json) records an
 anonymous packaged CLI run on November 27, 2026. The CLI exited 1 because
 the page held the widget behind a consent preference.
