@@ -19,6 +19,7 @@ export interface InstallCheckResult {
 /** Raw browser observations, not preclassified installation states. */
 export interface InstallObservation {
   finalUrl: string
+  shopifyPasswordForm?: boolean
   scriptElements: Array<{ src: string; type?: string; attributes?: Record<string, string> }>
   requests: Array<{ url: string; status?: number; failure?: string }>
   policyViolations: Array<{
@@ -62,8 +63,18 @@ function blocksScript(p: InstallObservation['policyViolations'][number]): boolea
   return !declared.includes('script-src') && !declared.includes('script-src-elem')
 }
 
+/** Shopify reserves /password on its storefront hosts. A custom domain needs
+ * the Shopify storefront form marker, which only a browser observer can see. */
+export function assertStorefrontVisible(finalUrl: string, shopifyPasswordForm = false): void {
+  const url = new URL(finalUrl)
+  if (/^\/password\/?$/.test(url.pathname) && (url.hostname.endsWith('.myshopify.com') || shopifyPasswordForm)) {
+    throw new Error('We could only inspect the Shopify password page. Check again when the storefront is public.')
+  }
+}
+
 export async function checkInstall(url: string, deps: InstallCheckDependencies): Promise<InstallCheckResult> {
   const o = await deps.observe(url)
+  assertStorefrontVisible(o.finalUrl, o.shopifyPasswordForm)
   const result = (state: InstallState, evidence: InstallEvidence[]): InstallCheckResult => ({ url, finalUrl: o.finalUrl, state, evidence })
   const policies: InstallEvidence[] = o.policyViolations
     .filter((p) => p.disposition === 'enforce' && isInstallScript(p.blockedUrl) && blocksScript(p))
