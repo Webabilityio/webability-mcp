@@ -1,7 +1,9 @@
 // Side-effect-free server module: builds a configured MCP Server with all tools.
 // Both entry points (index.ts = stdio, http.ts = Streamable HTTP) import createServer from here.
 import { Server } from '@modelcontextprotocol/sdk/server/index.js'
-import { CallToolRequestSchema, ErrorCode, ListResourcesRequestSchema, ListToolsRequestSchema, McpError, ReadResourceRequestSchema, type CallToolRequest } from '@modelcontextprotocol/sdk/types.js'
+import { CallToolRequestSchema, ErrorCode, GetPromptRequestSchema, ListPromptsRequestSchema, ListResourcesRequestSchema, ListToolsRequestSchema, McpError, ReadResourceRequestSchema, type CallToolRequest } from '@modelcontextprotocol/sdk/types.js'
+import { getBuiltinPrompt, listBuiltinPrompts } from './prompts.js'
+import { listRemediationGuideResources, readRemediationGuide } from './remediationGuides.js'
 import { CARD_RESOURCE_URI, CARD_TOOLS, cardExtension, cardResource, cardResourceContents, cardToolMeta, scanCard, verifyCard } from './appCards.js'
 import { INFO_RESOURCE_URI, infoResource, infoResourceContents } from './info.js'
 import { resolveAuthToken } from './authToken.js'
@@ -3625,12 +3627,18 @@ export function createServer(opts: ServerOptions = {}) {
   const isLite = !opts.remote
   const server = new Server(
     { name: isLite ? 'webability-lite' : 'webability', version: MCP_VERSION },
-    { capabilities: { tools: {}, resources: {}, extensions: cardExtension() }, instructions: buildInstructions(isLite, opts.appsAuth === true) + surfaceNote(isLite, opts.appsAuth === true, opts.toolset) },
+    { capabilities: { tools: {}, resources: {}, prompts: {}, extensions: cardExtension() }, instructions: buildInstructions(isLite, opts.appsAuth === true) + surfaceNote(isLite, opts.appsAuth === true, opts.toolset) },
   )
   server.setRequestHandler(ListToolsRequestSchema, () => handleListTools(opts))
-  server.setRequestHandler(ListResourcesRequestSchema, () => ({ resources: [infoResource(), cardResource()] }))
+  server.setRequestHandler(ListPromptsRequestSchema, () => listBuiltinPrompts())
+  server.setRequestHandler(GetPromptRequestSchema, (req) => getBuiltinPrompt(req.params.name, req.params.arguments))
+  server.setRequestHandler(ListResourcesRequestSchema, () => ({
+    resources: [infoResource(), cardResource(), ...listRemediationGuideResources()],
+  }))
   server.setRequestHandler(ReadResourceRequestSchema, (req) => {
     if (req.params.uri === INFO_RESOURCE_URI) return infoResourceContents({ lite: isLite })
+    const guide = readRemediationGuide(req.params.uri)
+    if (guide) return guide
     if (req.params.uri !== CARD_RESOURCE_URI) throw new McpError(ErrorCode.InvalidParams, `Unknown resource: ${req.params.uri}`)
     return cardResourceContents()
   })

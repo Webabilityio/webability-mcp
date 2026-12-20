@@ -48,12 +48,17 @@ before(async () => {
 })
 after(() => proc?.kill())
 
-async function liveTools() {
+async function liveLists() {
   const [c, s] = InMemoryTransport.createLinkedPair()
   const server = createServer({ remote: true, anonymous: true })
   const client = new Client({ name: 'test', version: '1' }, { capabilities: {} })
   await Promise.all([server.connect(s), client.connect(c)])
-  return (await client.listTools()).tools
+  const [{ tools }, { resources }, { prompts }] = await Promise.all([
+    client.listTools(),
+    client.listResources(),
+    client.listPrompts(),
+  ])
+  return { tools, resources, prompts }
 }
 
 test('200, JSON, CORS *, cacheable', async () => {
@@ -72,7 +77,7 @@ test('serverInfo name+version come from the live server', async () => {
 
 test('tools match the hosted tools/list exactly (names, descriptions, schemas, annotations)', async () => {
   const card = await (await fetch(base + PATH)).json() as any
-  const live = await liveTools()
+  const { tools: live } = await liveLists()
   assert.ok(live.length > 5)
   assert.deepEqual(card.tools.map((t: any) => t.name), live.map((t) => t.name))
   for (const t of live) {
@@ -92,8 +97,14 @@ test('icon, homepage, description, auth', async () => {
   assert.equal(card.authentication.required, false)
   assert.deepEqual(card.authentication.schemes, ['oauth2'])
   assert.match(card.authentication.description, /anonymous/i)
-  assert.deepEqual(card.resources, [])
-  assert.deepEqual(card.prompts, [])
+  const { resources, prompts } = await liveLists()
+  assert.deepEqual(card.resources, resources)
+  assert.deepEqual(card.prompts, prompts)
+  assert.deepEqual(
+    card.prompts.map((p: any) => p.name),
+    ['scan', 'fix', 'scan-and-fix'],
+  )
+  assert.ok(card.resources.some((r: any) => r.uri.startsWith('webability://guides/')))
 })
 
 test('POST refused; OPTIONS ok', async () => {

@@ -28,7 +28,11 @@ async function build(): Promise<Record<string, unknown>> {
   const client = new Client({ name: 'server-card', version: MCP_VERSION }, { capabilities: {} })
   try {
     await Promise.all([server.connect(serverSide), client.connect(clientSide)])
-    const { tools } = await client.listTools()
+    const [{ tools }, { resources }, { prompts }] = await Promise.all([
+      client.listTools(),
+      client.listResources(),
+      client.listPrompts(),
+    ])
     return {
       serverInfo: { name: 'webability', title: 'WebAbility Accessibility', version: MCP_VERSION },
       description: DESCRIPTION,
@@ -44,8 +48,8 @@ async function build(): Promise<Record<string, unknown>> {
           'OAuth sign-in with a free WebAbility account is optional and unlocks visual_audit, start_audit, get_audit and the site tools.',
       },
       tools,
-      resources: [],
-      prompts: [],
+      resources,
+      prompts,
     }
   } finally {
     await client.close().catch(() => {})

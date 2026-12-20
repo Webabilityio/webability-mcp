@@ -328,3 +328,67 @@ export function installMcp(only?: McpClient, toolset?: string): McpInstallResult
   if (cursorInstalled()) results.push(installForCursor(toolset))
   return results
 }
+
+export type SetupHost = 'claude' | 'cursor' | 'vscode' | 'windsurf' | 'zed' | 'codex' | 'gemini'
+
+export interface HostConfigSnippet {
+  host: SetupHost
+  configPath: string
+  format: 'json' | 'toml'
+  content: string
+}
+
+/** Generate ready-to-write MCP client configs for all supported IDE/agent hosts. */
+export function buildHostConfigSnippet(host: SetupHost, toolset?: string): HostConfigSnippet {
+  const url = urlWithToolset(toolset)
+  switch (host) {
+    case 'claude':
+      return {
+        host,
+        configPath: '.mcp.json',
+        format: 'json',
+        content: JSON.stringify({ mcpServers: { [MCP_SERVER_NAME]: { type: 'http', url } } }, null, 2),
+      }
+    case 'gemini':
+      return {
+        host,
+        configPath: '~/.gemini/settings.json',
+        format: 'json',
+        content: JSON.stringify({ mcpServers: { [MCP_SERVER_NAME]: { httpUrl: url } } }, null, 2),
+      }
+    case 'cursor':
+    case 'windsurf':
+      return {
+        host,
+        configPath:
+          host === 'cursor' ? '.cursor/mcp.json' : '~/.codeium/windsurf/mcp_config.json',
+        format: 'json',
+        content: JSON.stringify({ mcpServers: { [MCP_SERVER_NAME]: { url } } }, null, 2),
+      }
+    case 'vscode':
+      return {
+        host,
+        configPath: '.vscode/mcp.json',
+        format: 'json',
+        content: JSON.stringify({ servers: { [MCP_SERVER_NAME]: { type: 'http', url } } }, null, 2),
+      }
+    case 'zed':
+      return {
+        host,
+        configPath: '~/.config/zed/settings.json',
+        format: 'json',
+        content: JSON.stringify({ context_servers: { [MCP_SERVER_NAME]: { source: 'custom', url } } }, null, 2),
+      }
+    case 'codex':
+      return {
+        host,
+        configPath: '~/.codex/config.toml',
+        format: 'toml',
+        content: `[mcp_servers.${MCP_SERVER_NAME}]\nurl = "${url}"\n`,
+      }
+  }
+}
+
+export function listSupportedSetupHosts(): SetupHost[] {
+  return ['claude', 'cursor', 'vscode', 'windsurf', 'zed', 'codex', 'gemini']
+}
