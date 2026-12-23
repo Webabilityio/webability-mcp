@@ -34,7 +34,7 @@ import { OUTPUT_SCHEMAS } from './toolOutputs.js'
 import { generateReportPdf, type PdfIssue } from './reportPdf.js'
 import { axeRuleFixMeta, enrichIssue, webabilityRuleFixMeta, FIXABILITY_TIERS, type Fixability } from './fixOps.js'
 import { IMPACT_RANK, INLINE_BUDGET, OFFSET_PROPERTY, OUTPUT_CONTROL_PROPERTIES, controlsList, describeControls, filterIssues, isFiltered, parseOutputControls, renderFindingsBlock, scanLevel, type OutputControls } from './outputControls.js'
-import { collectSourcePointers, findSourceCandidates, type SourcePointer } from './sourcePointers.js'
+import { collectSourcePointers, findSourceCandidates, installJsxDevSourceHook, type SourcePointer } from './sourcePointers.js'
 import { collapseRepeats, dropObsoleteParsing, mergeSameElement, nameFamilyKey, recountSummary, scanHeadline, truncationNote, widgetViewNote } from './scanShaping.js'
 import { SCAN_HTML_DEADLINE_MS, ScanHtmlBusyError, ScanHtmlLimitError, assertScanHtmlWithinCaps, fastScanHtml, scanHtmlQueue } from './fastScan.js'
 import { openSession } from './browser.js'
@@ -427,6 +427,7 @@ export async function scanPageOnEngine(
     setupContext: async (context) => {
       if (cookies.length) await context.addCookies(cookies)
       await installScanPageGuards(context, { remote, tunnel, widget: scanOptions.widget ?? 'blocked' })
+      await installJsxDevSourceHook(context)
     },
   })
   if (closeOnAbort(session, signal)) throw new Error('aborted')

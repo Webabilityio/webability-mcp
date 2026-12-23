@@ -27,8 +27,202 @@ export interface SourcePointer {
   framework?: 'react' | 'vue'
 }
 
+export interface InitScriptContext {
+  addInitScript(script: string): Promise<unknown>
+}
+
 interface EvaluatePage {
   evaluate<R>(fn: (arg: string[]) => R, arg: string[]): Promise<R>
+}
+
+/**
+ * Init script injected into scanned pages before app code runs.
+ * Captures JSX source metadata passed to `jsxDEV` or `createElement` in a
+ * WeakMap keyed by the element's `props` object (no DOM writes, no mutation
+ * of frozen React 19 elements, zero leaks).
+ */
+export const JSX_DEV_SOURCE_HOOK_SCRIPT = String.raw`(() => {
+  if (globalThis.__webabilityJsxHookInstalled) return;
+  globalThis.__webabilityJsxHookInstalled = true;
+
+  const sources = new WeakMap();
+  globalThis.__webabilityJsxSources = sources;
+
+  const recordSource = (target, src) => {
+    if (!target || typeof target !== 'object' || !src || !src.fileName) return;
+    sources.set(target, {
+      fileName: String(src.fileName),
+      lineNumber: typeof src.lineNumber === 'number' ? src.lineNumber : undefined,
+      columnNumber: typeof src.columnNumber === 'number' ? src.columnNumber : undefined,
+    });
+  };
+
+  const wrapJsxDev = (fn) => {
+    if (typeof fn !== 'function' || fn.__waWrapped) return fn;
+    const wrapped = function (type, props, key, isStaticChildren, source, self) {
+      const result = fn.call(this, type, props, key, isStaticChildren, source, self);
+      if (source && source.fileName) {
+        recordSource(props, source);
+        if (result && result.props && result.props !== props) {
+          recordSource(result.props, source);
+        }
+      }
+      return result;
+    };
+    wrapped.__waWrapped = true;
+    return wrapped;
+  };
+
+  const wrapCreateElement = (fn) => {
+    if (typeof fn !== 'function' || fn.__waWrapped) return fn;
+    const wrapped = function (type, props) {
+      const result = fn.apply(this, arguments);
+      const src = props && props.__source;
+      if (src && src.fileName) {
+        recordSource(props, src);
+        if (result && result.props && result.props !== props) {
+          recordSource(result.props, src);
+        }
+      }
+      return result;
+    };
+    wrapped.__waWrapped = true;
+    return wrapped;
+  };
+
+  const wrapModuleExports = (mod) => {
+    if (!mod || (typeof mod !== 'object' && typeof mod !== 'function')) return mod;
+    try {
+      const jsxDesc = Object.getOwnPropertyDescriptor(mod, 'jsxDEV');
+      if (jsxDesc && typeof mod.jsxDEV === 'function' && !mod.jsxDEV.__waWrapped) {
+        const w = wrapJsxDev(mod.jsxDEV);
+        if (jsxDesc.writable) {
+          mod.jsxDEV = w;
+        } else if (jsxDesc.configurable) {
+          Object.defineProperty(mod, 'jsxDEV', { value: w, writable: true, enumerable: jsxDesc.enumerable, configurable: true });
+        }
+      }
+    } catch (e) {
+      // Module namespace objects can be sealed or frozen; leave the export unwrapped.
+      void e;
+    }
+    try {
+      const ceDesc = Object.getOwnPropertyDescriptor(mod, 'createElement');
+      if (ceDesc && typeof mod.createElement === 'function' && !mod.createElement.__waWrapped) {
+        const w = wrapCreateElement(mod.createElement);
+        if (ceDesc.writable) {
+          mod.createElement = w;
+        } else if (ceDesc.configurable) {
+          Object.defineProperty(mod, 'createElement', { value: w, writable: true, enumerable: ceDesc.enumerable, configurable: true });
+        }
+      }
+    } catch (e) {
+      // Module namespace objects can be sealed or frozen; leave the export unwrapped.
+      void e;
+    }
+    return mod;
+  };
+
+  globalThis.__webabilityWrapJsxRuntime = wrapModuleExports;
+
+  const wrapFactory = (factory) => {
+    if (typeof factory !== 'function' || factory.__waWrapped) return factory;
+    const wrapped = function (module, exports, req) {
+      const ret = factory.call(this, module, exports, req);
+      if (module && module.exports) wrapModuleExports(module.exports);
+      if (exports) wrapModuleExports(exports);
+      return ret;
+    };
+    wrapped.__waWrapped = true;
+    return wrapped;
+  };
+
+  const wrapChunkEntry = (chunk) => {
+    if (!Array.isArray(chunk) || !chunk[1] || typeof chunk[1] !== 'object') return chunk;
+    const modules = chunk[1];
+    for (const id of Object.keys(modules)) {
+      if (typeof modules[id] === 'function') {
+        modules[id] = wrapFactory(modules[id]);
+      }
+    }
+    return chunk;
+  };
+
+  const hookedArrays = new WeakSet();
+  const hookChunkArray = (arr) => {
+    if (!Array.isArray(arr) || hookedArrays.has(arr)) return arr;
+    hookedArrays.add(arr);
+    for (let i = 0; i < arr.length; i++) wrapChunkEntry(arr[i]);
+    const origPush = arr.push;
+    arr.push = function () {
+      for (let i = 0; i < arguments.length; i++) {
+        wrapChunkEntry(arguments[i]);
+      }
+      return origPush.apply(this, arguments);
+    };
+    return arr;
+  };
+
+  const hookExistingWebpackGlobals = () => {
+    for (const key of Object.keys(globalThis)) {
+      if (key.startsWith('webpackChunk') && Array.isArray(globalThis[key])) {
+        hookChunkArray(globalThis[key]);
+      }
+    }
+  };
+
+  // Trap Next.js's default chunk array even if defined after this init script.
+  let nextChunk = globalThis.webpackChunk_N_E;
+  if (nextChunk) hookChunkArray(nextChunk);
+  try {
+    const desc = Object.getOwnPropertyDescriptor(globalThis, 'webpackChunk_N_E');
+    if (!desc || desc.configurable) {
+      Object.defineProperty(globalThis, 'webpackChunk_N_E', {
+        configurable: true,
+        enumerable: true,
+        get() { return nextChunk; },
+        set(val) {
+          nextChunk = Array.isArray(val) ? hookChunkArray(val) : val;
+        },
+      });
+    }
+  } catch (e) {
+    // Non-configurable global; rely on the DOMContentLoaded hook scan instead.
+    void e;
+  }
+
+  let globalReact = globalThis.React;
+  if (globalReact) wrapModuleExports(globalReact);
+  try {
+    const desc = Object.getOwnPropertyDescriptor(globalThis, 'React');
+    if (!desc || desc.configurable) {
+      Object.defineProperty(globalThis, 'React', {
+        configurable: true,
+        enumerable: true,
+        get() { return globalReact; },
+        set(val) {
+          globalReact = wrapModuleExports(val);
+        },
+      });
+    }
+  } catch (e) {
+    // Non-configurable global; rely on webpack factory wrapping instead.
+    void e;
+  }
+
+  hookExistingWebpackGlobals();
+  if (typeof globalThis.addEventListener === 'function') {
+    globalThis.addEventListener('DOMContentLoaded', hookExistingWebpackGlobals, { once: true });
+  }
+})();`
+
+/** Install the non-mutating JSX source capture hook on a browser context. Never throws. */
+export async function installJsxDevSourceHook(context: InitScriptContext): Promise<void> {
+  try {
+    await context.addInitScript(JSX_DEV_SOURCE_HOOK_SCRIPT)
+  } catch {
+    // Non-fatal: source pointers fall back to _debugSource, _debugStack, and token grep.
+  }
 }
 
 /**
@@ -50,13 +244,30 @@ const READ_POINTERS_SOURCE = String.raw`
     let el = null;
     try { el = document.querySelector(sel); } catch (e) { el = null; }
     if (!el) continue;
-    // React 16-18: fiber on the host node; _debugSource from the jsx dev transform; owner chain names the component.
-    const fiberKey = Object.keys(el).find((k) => k.startsWith('__reactFiber$') || k.startsWith('__reactInternalInstance$'));
+    // React 16-19: fiber on the host node; _debugSource (<=18), jsxDEV WeakMap hook, or _debugStack (19).
+    const ownKeys = Object.keys(el);
+    const fiberKey = ownKeys.find((k) => k.startsWith('__reactFiber$') || k.startsWith('__reactInternalInstance$'));
+    const propsKey = ownKeys.find((k) => k.startsWith('__reactProps$'));
+    const jsxSources = globalThis.__webabilityJsxSources;
+    const parseDebugStack = (stack) => {
+      if (typeof stack !== 'string') return undefined;
+      const lines = stack.split('\n');
+      for (const line of lines) {
+        if (!line || line.includes('node_modules') || line.includes('react-dom') || line.includes('react-jsx') || line.includes('<anonymous>')) continue;
+        const m = line.match(/(?:\(|at\s+)(?:webpack-internal:\/\/\/\.?\/?|file:\/\/)?([^\s()]+?):(\d+):(\d+)\)?$/);
+        if (!m) continue;
+        return { fileName: m[1], lineNumber: Number(m[2]), columnNumber: Number(m[3]) };
+      }
+      return undefined;
+    };
     if (fiberKey) {
       let node = el[fiberKey];
-      let src; let component; let hops = 0;
+      let src = jsxSources && propsKey ? jsxSources.get(el[propsKey]) : undefined;
+      let component; let hops = 0;
       while (node && hops < 50) {
         if (!src && node._debugSource) src = node._debugSource;
+        if (!src && jsxSources && node.memoizedProps) src = jsxSources.get(node.memoizedProps);
+        if (!src && node._debugStack && node._debugStack.stack) src = parseDebugStack(node._debugStack.stack);
         if (!component && typeof node.type !== 'string') { const n = nameOf(node.type); if (n) component = n; }
         if (src && component) break;
         node = node._debugOwner || node.return;
@@ -68,6 +279,15 @@ const READ_POINTERS_SOURCE = String.raw`
         if (src && typeof src.lineNumber === 'number') p.line = src.lineNumber;
         if (src && typeof src.columnNumber === 'number') p.column = src.columnNumber;
         if (component) p.component = component;
+        out[sel] = p;
+        continue;
+      }
+    } else if (jsxSources && propsKey) {
+      const src = jsxSources.get(el[propsKey]);
+      if (src && src.fileName) {
+        const p = { framework: 'react', file: String(src.fileName) };
+        if (typeof src.lineNumber === 'number') p.line = src.lineNumber;
+        if (typeof src.columnNumber === 'number') p.column = src.columnNumber;
         out[sel] = p;
         continue;
       }
