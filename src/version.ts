@@ -1,8 +1,8 @@
+import { version } from '../package.json'
+
 /**
- * MCP server version stamped into the MCP handshake (`createServer`). Kept in
- * sync with package.json by a drift-guard unit test — a stale published build
- * vs a fresh deploy are indistinguishable without it (the same incident that
- * gave @webability/core its CORE_VERSION: a months-old npm build was mistaken
- * for the freshly deployed server).
+ * MCP server version stamped into the MCP handshake (`createServer`), for the
+ * same reason as CORE_VERSION in @webability/core. package.json is the only
+ * place to bump; the build inlines the value.
  */
-export const MCP_VERSION = '1.12.2'
+export const MCP_VERSION: string = version
