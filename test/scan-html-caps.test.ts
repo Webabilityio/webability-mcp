@@ -654,11 +654,12 @@ test('hosted: Retry-After on the 503 when the engine is full, and on a timed-out
 
     // ...and the engine is healthy again, so the refusal was about depth, not damage.
     // The stopped call's engine thread is replaced; on a loaded runner the
-    // fresh thread's cold start can eat this test's 1.5 s budget, so allow a
-    // few attempts. What must hold is that the engine comes back at all.
+    // fresh thread's cold start can eat this test's 1.5 s budget, so keep trying
+    // for a minute. What must hold is that the engine comes back at all.
     let recovered: Response | undefined
     let lastText = ''
-    for (let attempt = 0; attempt < 5; attempt++) {
+    const giveUpAt = Date.now() + 60_000
+    while (Date.now() < giveUpAt) {
       recovered = await post(SMALL)
       assert.equal(recovered.status, 200)
       if (recovered.headers.get('retry-after') === null) break

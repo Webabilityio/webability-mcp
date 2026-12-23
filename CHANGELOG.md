@@ -8,6 +8,33 @@ Publishing needs `repository.url` to match the publishing repo), not from the
 private monorepo — so a release here is: bump `package.json` + `server.json` in
 this tree, mirror, then publish. See `docs/releases/2026-11-30-tool-output-contract.md`.
 
+## [1.13.0] — 2026-12-23
+
+### Added
+
+- **Built-in prompts**: `scan`, `fix` and `scan-and-fix`. Hosts that support MCP
+  prompts list them as commands. `scan` and `scan-and-fix` need a `target`.
+- **Eight remediation guides** as resources under `webability://guides/*`.
+- **Source file and line for more React builds.** When React does not put
+  `_debugSource` on an element (webpack `jsxDEV` builds, `createElement`,
+  React 19), the scan now reads the position from the JSX call or the
+  `_debugStack`. Development builds only.
+- The server card lists the real prompts and resources instead of empty lists.
+
+### Changed
+
+- **`OPENROUTER_API_KEY` is no longer read.** A local install that is signed in
+  (`webability login` or `WEBABILITY_API_KEY`) uses the WebAbility judge, under
+  the account's daily limit. To use your own model endpoint, set
+  `WEBABILITY_JUDGE_API_KEY` and `WEBABILITY_JUDGE_BASE_URL`.
+
+### Fixed
+
+- `verify_fix` says why a fix could not be verified: which criteria are
+  undecided, the judge error if there was one, and the call to make next.
+- `check_install` suggests a retry when the hosted check could not finish (422
+  `check_failed`).
+
 ## [1.12.2] — 2026-12-10
 
 ### Changed
