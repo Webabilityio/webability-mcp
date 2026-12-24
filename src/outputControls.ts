@@ -97,6 +97,12 @@ export interface IssueRow {
   count?: number
   examples?: string[]
   expand?: string
+  /** What to know before editing source for this finding (fixGates.ts). */
+  unmappable?: string
+  reproductionStatus?: string
+  falsePositiveLikelihood?: string
+  autoRemediated?: boolean
+  doNotPropose?: string
 }
 
 const matchesWcag = (criteria: string | undefined, wanted: Set<string>) => {
@@ -155,6 +161,12 @@ function formatOp(i: IssueRow): string {
  * one indented line per element (selector, → source pointer when known,
  * @ pages for flow_scan). Sorted by severity, then rule id.
  */
+/** Only what changes the next step; the JSON output has every gate field. */
+function gateFlags(i: IssueRow): string {
+  const flags = [i.doNotPropose && `do not propose: ${i.doNotPropose}`, i.autoRemediated && 'live fix already covers visitors', !i.doNotPropose && i.unmappable && i.unmappable !== 'cmsRendered' && `no source file: ${i.unmappable}`].filter(Boolean)
+  return flags.length ? ` [${flags.join('; ')}]` : ''
+}
+
 export function compactText(list: readonly IssueRow[]): string {
   if (list.length === 0) return '(no findings)'
   const groups = new Map<string, IssueRow[]>()
@@ -174,11 +186,11 @@ export function compactText(list: readonly IssueRow[]): string {
       const src = i.source && typeof i.source === 'object' ? ` → ${formatSourceInline(i.source)}` : ''
       const pages = i.foundOn?.length ? ` @ ${i.foundOn.join(', ')}` : ''
       if (i.count && i.examples) {
-        for (const sel of i.examples) out.push(`  ${sel}${pages}`)
+        for (const sel of i.examples) out.push(`  ${sel}${gateFlags(i)}${pages}`)
         if (i.count > i.examples.length) out.push(`  … +${i.count - i.examples.length} more — ${i.expand ?? `pass rules: ["${rule}"] to list every one`}`)
         continue
       }
-      out.push(`  ${i.selector ?? '?'}${src}${pages}`)
+      out.push(`  ${i.selector ?? '?'}${src}${gateFlags(i)}${pages}`)
     }
   }
   return out.join('\n')

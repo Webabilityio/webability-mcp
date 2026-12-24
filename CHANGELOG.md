@@ -8,6 +8,25 @@ Publishing needs `repository.url` to match the publishing repo), not from the
 private monorepo — so a release here is: bump `package.json` + `server.json` in
 this tree, mirror, then publish. See `docs/releases/2026-11-30-tool-output-contract.md`.
 
+## [1.14.0] — 2026-12-24
+
+### Added
+
+- **Why a finding has no source file**: `unmappable` on `scan_page` and
+  `flow_scan` issues.
+- **`recheck` on `scan_page`**: loads the page again and sets
+  `reproductionStatus`. On a page with the WebAbility script it also marks what
+  the live fixes already handle (`autoRemediated`).
+- **`falsePositiveLikelihood` and `doNotPropose`**, set only from what the scan
+  measured. Absent when nothing was measured.
+- **`.webability-mcp.json`**: suppress known findings from your repo, each with
+  a reason. Local installs only. The count is always reported.
+
+### Fixed
+
+- React server components, and elements past React 19's owner-stack cap, no
+  longer report a compiled chunk or React's own file as their `source`.
+
 ## [1.13.0] — 2026-12-23
 
 ### Added

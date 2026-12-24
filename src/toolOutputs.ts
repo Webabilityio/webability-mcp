@@ -95,8 +95,33 @@ const ISSUE_SCHEMA = {
     count: { type: 'number' },
     examples: { type: 'array', items: { type: 'string' } },
     expand: { type: 'string' },
+    unmappable: { type: 'string', enum: ['pageShell', 'thirdPartyIframe', 'shadowDom', 'cmsRendered', 'rsc', 'ownerStackCap'] },
+    reproductionStatus: { type: 'string', enum: ['reproduced', 'intermittent'] },
+    falsePositiveLikelihood: { type: 'string', enum: ['low', 'medium', 'high'] },
+    autoRemediated: { type: 'boolean' },
+    doNotPropose: { type: 'string', enum: ['thirdPartyIframe', 'intermittent'] },
   },
   required: ['id', 'type', 'wcag', 'message', 'selector'],
+}
+
+/** What `.webability-mcp.json` hid (suppressions.ts). Present only when the file exists. */
+const SUPPRESSED_SCHEMA = {
+  type: 'object',
+  properties: {
+    file: { type: 'string' },
+    total: { type: 'number' },
+    entries: {
+      type: 'array',
+      items: {
+        type: 'object',
+        properties: { rule: { type: 'string' }, reason: { type: 'string' }, count: { type: 'number' } },
+        required: ['rule', 'reason', 'count'],
+      },
+    },
+    unused: { type: 'array', items: { type: 'object', properties: { rule: { type: 'string' }, selector: { type: 'string' } }, required: ['rule'] } },
+    problems: { type: 'array', items: { type: 'string' } },
+  },
+  required: ['file', 'total', 'entries'],
 }
 
 /** Which DOM a scan measured — core's `EngineWidgetView`. */
@@ -150,6 +175,7 @@ export const SCAN_CARD_SCHEMA: ObjectSchema = {
           },
         },
         reportUrl: { type: 'string' },
+        suppressed: SUPPRESSED_SCHEMA,
       },
       required: ['kind', 'at', 'url', 'level', 'summary', 'issuesTotal', 'topIssues', 'reportUrl'],
     },
@@ -310,6 +336,7 @@ export const FLOW_SCAN_SCHEMA: ObjectSchema = {
         pageTotal: { type: 'number' },
         topIssues: { type: 'array', items: { type: 'object' } },
         reportUrl: { type: 'string' },
+        suppressed: SUPPRESSED_SCHEMA,
       },
       required: ['kind', 'at', 'url', 'level', 'summary', 'issuesTotal', 'topIssues', 'reportUrl'],
     },
@@ -357,6 +384,7 @@ export const FLOW_SCAN_SCHEMA: ObjectSchema = {
         offset: { type: 'number' },
         nextOffset: { type: ['number', 'null'] },
         issues: { type: 'array', items: ISSUE_SCHEMA },
+        suppressed: SUPPRESSED_SCHEMA,
         issueEntries: { type: 'number' },
         issuesTotal: { type: 'number' },
         counts: { type: 'string' },

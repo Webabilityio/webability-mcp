@@ -49,6 +49,46 @@ export function nameFamilyKey(i: { type?: string; rules?: string[]; selector?: s
   return `name|${i.selector}`
 }
 
+// Ids a framework mints per load (Google Sign-In `gsi_<n>_<n>`, Radix /
+// Headless UI / MUI counters, React `:r1:`), wildcarded so the same element on
+// two loads has one key.
+const GENERATED_ID = /(#|\bid=["']?)(?:gsi|radix|headlessui|mui|react-aria|rc|chakra|mantine|downshift|floating-ui)[_-][^\s.>#\[\]:"']*|#[^\s.>#\[]*\d{3,}[^\s.>#\[]*|:r[0-9a-z]+:/g
+
+/**
+ * Match key for one finding across two scans (diff_scan, scan_page `recheck`).
+ *
+ * WebAbility/axe ids are `<engine>-<rule>-<selector hash>` and stable. Two
+ * things make an id useless as a key: legacy htmlcs / deep ids carry the
+ * result INDEX, which shifts when any earlier finding changes, and any
+ * engine's hash covers the selector, which changes every load when it holds a
+ * generated id. Both fall back to engine|rule|criterion|selector.
+ *
+ * Accessible-name findings are merged across engines, and the merged id is
+ * whichever engine had the richest fix, so those are keyed by element.
+ */
+export function findingKey(i: IssueRow): string {
+  const nameKey = nameFamilyKey(i)
+  if (nameKey) return nameKey.replace(GENERATED_ID, '#*')
+  const id = String(i.id ?? '')
+  const sel = String(i.selector ?? '')
+  const stable = sel.replace(GENERATED_ID, '#*')
+  return /^(htmlcs|deep)-\d+-/.test(id) || stable !== sel ? `${id.split('-')[0]}|${i.type}|${i.wcag}|${stable}` : id
+}
+
+/** Findings per key; two equivalent elements share one key, so this is a multiset. */
+export function countFindings(list: readonly IssueRow[]): Map<string, number> {
+  const m = new Map<string, number>()
+  for (const i of list) m.set(findingKey(i), (m.get(findingKey(i)) ?? 0) + 1)
+  return m
+}
+
+/** Use up one finding with this key; false when none is left. */
+export function takeFinding(m: Map<string, number>, key: string): boolean {
+  const n = m.get(key) ?? 0
+  if (n > 0) m.set(key, n - 1)
+  return n > 0
+}
+
 export type Shaped = IssueRow & {
   rules?: string[]
   alsoReportedAs?: string[]
@@ -137,7 +177,10 @@ const COLLAPSE_EXAMPLES = 10
  * that is how the caller asks for every instance.
  */
 export function collapseRepeats<T extends Shaped>(list: readonly T[], controls: OutputControls): { list: T[]; collapsedGroups: number } {
-  const keyOf = (i: T) => `${i.type ?? ''}\u0000${i.fix?.op ?? ''}\u0000${i.fix?.attribute ?? ''}`
+  // The gates are part of the key: one entry must not lend its "do not
+  // propose" (or its lack of one) to elements that differ.
+  const keyOf = (i: T) =>
+    [i.type, i.fix?.op, i.fix?.attribute, i.unmappable, i.reproductionStatus, i.falsePositiveLikelihood, i.autoRemediated, i.doNotPropose].map((v) => v ?? '').join('\u0000')
   const members = new Map<string, T[]>()
   for (const i of list) {
     const k = keyOf(i)

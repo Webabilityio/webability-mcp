@@ -603,7 +603,7 @@ test('retry hint: a busy call and a timed-out call both report when to come back
  * No timers: readiness is the server's own listen line, and the probe loop ends
  * on a real outcome (a refusal, or the occupying call settling).
  */
-test('hosted: Retry-After on the 503 when the engine is full, and on a timed-out scan', async () => {
+async function hostedServer(deadlineMs: number) {
   const port = await freePort()
   const proc = spawn('./node_modules/.bin/tsx', ['src/http.ts'], {
     env: {
@@ -613,7 +613,7 @@ test('hosted: Retry-After on the 503 when the engine is full, and on a timed-out
       MCP_SCAN_HTML_MAX_QUEUE: '1',
       // Room for a busy probe loop: the gate under test is depth, not the anon cap.
       ANON_HEAVY_PER_HOUR: '2000',
-      MCP_SCAN_HTML_DEADLINE_MS: '1500',
+      MCP_SCAN_HTML_DEADLINE_MS: String(deadlineMs),
       TRUSTED_PROXY_HOPS: '0',
       WEBABILITY_SCAN_TELEMETRY: 'off',
       POSTHOG_PROJECT_API_KEY: '',
@@ -628,6 +628,11 @@ test('hosted: Retry-After on the 503 when the engine is full, and on a timed-out
       headers: { 'content-type': 'application/json', accept: 'application/json, text/event-stream' },
       body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name: 'scan_html', arguments: { html } } }),
     })
+  return { proc, post }
+}
+
+test('hosted: Retry-After on the 503 when the engine is full, and on a timed-out scan', async () => {
+  const { proc, post } = await hostedServer(1500)
   try {
     await waitForListen(proc)
 
@@ -654,23 +659,26 @@ test('hosted: Retry-After on the 503 when the engine is full, and on a timed-out
     assert.match(stoppedText, /did not finish within/)
     assert.match(stoppedText, new RegExp(`Retry in ${stoppedWait}s`), 'the text and the header agree')
 
-    // ...and the engine is healthy again, so the refusal was about depth, not damage.
-    // The stopped call's engine thread is replaced; on a loaded runner the
-    // fresh thread's cold start can eat this test's 1.5 s budget, so keep trying
-    // for a minute. What must hold is that the engine comes back at all.
-    let recovered: Response | undefined
-    let lastText = ''
-    const giveUpAt = Date.now() + 60_000
-    while (Date.now() < giveUpAt) {
-      recovered = await post(SMALL)
-      assert.equal(recovered.status, 200)
-      if (recovered.headers.get('retry-after') === null) break
-      lastText = JSON.stringify(await recovered.json())
-      recovered = undefined
-      await new Promise((r) => setTimeout(r, 1000))
-    }
-    assert.ok(recovered, `a call that finishes has nothing to wait for; last reply: ${lastText.slice(0, 400)}`)
-    await recovered.body?.cancel()
+    // ...and its slot is free again: the refusal was about depth, not damage.
+    const next = await post(SMALL)
+    assert.equal(next.status, 200, 'the next call is let in, not refused')
+    await next.body?.cancel()
+  } finally {
+    proc.kill()
+  }
+})
+
+// Its own server: under the 1.5 s deadline above, a loaded runner can stop even
+// this scan, and each stop replaces the engine thread, so no retry count is safe.
+// That the replacement thread works is pinned in scan-warmup.test.ts.
+test('hosted: a scan that finishes carries no Retry-After', async () => {
+  const { proc, post } = await hostedServer(120_000)
+  try {
+    await waitForListen(proc)
+    const finished = await post(SMALL)
+    assert.equal(finished.status, 200)
+    assert.equal(finished.headers.get('retry-after'), null, 'a call that finishes has nothing to wait for')
+    assert.notEqual(asReply(asReply(await finished.json()).result).isError, true)
   } finally {
     proc.kill()
   }

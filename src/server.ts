@@ -34,8 +34,10 @@ import { OUTPUT_SCHEMAS } from './toolOutputs.js'
 import { generateReportPdf, type PdfIssue } from './reportPdf.js'
 import { axeRuleFixMeta, enrichIssue, webabilityRuleFixMeta, FIXABILITY_TIERS, type Fixability } from './fixOps.js'
 import { IMPACT_RANK, INLINE_BUDGET, OFFSET_PROPERTY, OUTPUT_CONTROL_PROPERTIES, controlsList, describeControls, filterIssues, isFiltered, parseOutputControls, renderFindingsBlock, scanLevel, type OutputControls } from './outputControls.js'
+import { markCmsRendered, readElementFacts, remediatedFindings, withGates, type ElementFacts, type FixGates } from './fixGates.js'
+import { findSuppression, loadSuppressions, suppressedNote, suppressedReport, type Suppression, type Suppressions } from './suppressions.js'
 import { collectSourcePointers, findSourceCandidates, installJsxDevSourceHook, type SourcePointer } from './sourcePointers.js'
-import { collapseRepeats, dropObsoleteParsing, mergeSameElement, nameFamilyKey, recountSummary, scanHeadline, truncationNote, widgetViewNote } from './scanShaping.js'
+import { collapseRepeats, countFindings, dropObsoleteParsing, findingKey, mergeSameElement, recountSummary, takeFinding, scanHeadline, truncationNote, widgetViewNote } from './scanShaping.js'
 import { SCAN_HTML_DEADLINE_MS, ScanHtmlBusyError, ScanHtmlLimitError, assertScanHtmlWithinCaps, fastScanHtml, scanHtmlQueue } from './fastScan.js'
 import { openSession } from './browser.js'
 import { assertSafeUrl, normalizeUrlArg } from './publicUrl.js'
@@ -367,6 +369,12 @@ export interface PageScanOptions {
    * measures the visitor's view. Anything else falls back to the default.
    */
   widget?: 'blocked' | 'applied'
+  /** Selectors to test each finding against, by index (suppressions.ts). */
+  within?: (string | undefined)[]
+  /** Also report what each axe rule came to (core `ruleResults`). */
+  ruleResults?: boolean
+  /** Runs on the scanned page while it is still open. */
+  onScanned?: (page: any, result: EngineResult) => Promise<void>
   /** Bound on the `applied` handshake wait (ms); core's default when unset. */
   widgetAppliedTimeoutMs?: number
   /** Logged-in scan (local only): Playwright storage state for the browser context. */
@@ -403,7 +411,7 @@ export async function scanPageOnEngine(
   remote: boolean,
   signal?: AbortSignal,
   open: typeof openSession = openSession,
-): Promise<{ result: EngineResult; pointers: Record<string, SourcePointer>; framework?: PageStack; finalUrl?: string; setup?: InteractionOutcome[] }> {
+): Promise<{ result: EngineResult; pointers: Record<string, SourcePointer>; elements?: ElementReading; framework?: PageStack; finalUrl?: string; setup?: InteractionOutcome[] }> {
   const url = normalizeUrlArg(rawUrl)
   const viewport = tunnel
     ? VIEWPORT_FOR_TUNNEL(viewportPreset)
@@ -445,7 +453,7 @@ export async function scanPageOnEngine(
         level: scanOptions.level,
         widget: scanOptions.widget ?? 'blocked',
         ...(scanOptions.widgetAppliedTimeoutMs !== undefined ? { widgetAppliedTimeoutMs: scanOptions.widgetAppliedTimeoutMs } : {}),
-        scan: { dismissModals: true, ...(scanOptions.rootSelector ? { rootSelector: scanOptions.rootSelector } : {}), ...(scanOptions.judge ? { judge: scanOptions.judge } : {}) },
+        scan: { dismissModals: true, ...(scanOptions.rootSelector ? { rootSelector: scanOptions.rootSelector } : {}), ...(scanOptions.judge ? { judge: scanOptions.judge } : {}), ...(scanOptions.ruleResults ? { ruleResults: true } : {}) },
         // Read at scan time, after the steps. A missing live status falls back
         // to the engine's own load status (core run.ts).
         ...(interactions.length ? { mainStatus: () => liveStatus } : {}),
@@ -484,7 +492,10 @@ export async function scanPageOnEngine(
     const finalUrl: string | undefined = (() => { try { return session.page.url() } catch { return undefined } })()
     const setupOut = setup.length ? { setup } : {}
     if (result.blocked) return { result, pointers: {}, finalUrl, ...setupOut }
-    const pointers = await collectSourcePointers(session.page, result.issues.map((i) => i.selector))
+    const selectors = result.issues.map((i) => i.selector)
+    const pointers = await collectSourcePointers(session.page, selectors)
+    const elements = await readElementFacts(session.page, selectors, scanOptions.within)
+    await scanOptions.onScanned?.(session.page, result)
     // The SAME function detect_framework calls, read from the page the scan
     // just used, so the two tools cannot disagree.
     let framework: PageStack | undefined
@@ -493,11 +504,75 @@ export async function scanPageOnEngine(
     } catch {
       framework = undefined
     }
-    return { result, pointers, framework, finalUrl, ...setupOut }
+    return { result, pointers, elements, framework, finalUrl, ...setupOut }
   } finally {
     statusWatch?.stop()
     await session.close()
   }
+}
+
+type ElementReading = Awaited<ReturnType<typeof readElementFacts>>
+
+/** A second load may only judge the first when it saw the same page, whole. */
+function sameWholePage(first: Awaited<ReturnType<typeof scanPageOnEngine>>, again: Awaited<ReturnType<typeof scanPageOnEngine>>): boolean {
+  const r = again.result
+  return !r.blocked && r.stats.errors.length === 0 && !r.internal_bugs.some((b) => b.kind === 'engine-failed') && !again.setup?.some((s) => !s.ok) && again.finalUrl === first.finalUrl
+}
+
+export interface Recheck {
+  second?: EngineResult['issues']
+  remediated?: Set<string>
+  /** What the caller must know: a part that did not finish says so. */
+  note: string
+}
+
+/**
+ * scan_page `recheck`: load the page again and see which findings come back;
+ * on a page that carries our script, load it once more with the live fixes on.
+ */
+export async function recheckPage(first: Awaited<ReturnType<typeof scanPageOnEngine>>, scanAgain: (o: Partial<PageScanOptions>) => ReturnType<typeof scanPageOnEngine>, sourceView: boolean): Promise<Recheck> {
+  if (!first.result.issues.length) return { note: '' }
+  let remediated: Set<string> | undefined
+  const live = sourceView && first.result.widget.blocked > 0
+  const [again, applied] = await Promise.allSettled([
+    scanAgain({}),
+    live
+      ? scanAgain({
+          widget: 'applied',
+          ruleResults: true,
+          onScanned: async (page, r) => {
+            // No rule results: what this view left undecided is unknown, so nothing is claimed.
+            if (!r.widget.visitorVerified || !r.ruleResults) return
+            const undecided = r.ruleResults.filter((x) => x.outcome === 'undecided')
+            remediated = await remediatedFindings(page, first.result.issues, first.elements?.facts ?? {}, r.issues, undecided)
+          },
+        })
+      : Promise.resolve(undefined),
+  ])
+  const ok = again.status === 'fulfilled' && sameWholePage(first, again.value)
+  const liveOk = applied.status === 'fulfilled' && applied.value !== undefined && sameWholePage(first, applied.value) && remediated !== undefined
+  return {
+    ...(ok ? { second: again.value.result.issues } : {}),
+    ...(liveOk ? { remediated } : {}),
+    note:
+      (ok ? ' Rechecked on a second load: see `reproductionStatus`.' : ' The recheck did not finish, so no finding says whether it came back on a second load.') +
+      (live && !liveOk ? ' Live fixes could not be checked.' : ''),
+  }
+}
+
+/** File selectors the page refused to parse. */
+const badSelectors = (file: Suppressions, elements: ElementReading | undefined): string[] => (elements?.bad ?? []).map((n) => file.entries[n]!.selector!)
+
+/** Page findings, minus what the repo's file suppresses. */
+function splitSuppressed<T extends { id: string; type?: string; rules?: string[]; selector: string }>(list: readonly T[], file: Suppressions | undefined, url: string, elements: ElementReading | undefined): { kept: T[]; hidden: { issue: T; by: Suppression }[] } {
+  const kept: T[] = []
+  const hidden: { issue: T; by: Suppression }[] = []
+  for (const issue of list) {
+    const by = file && findSuppression(file.entries, issue, url, elements?.facts[issue.selector]?.within ?? [])
+    if (by) hidden.push({ issue, by })
+    else kept.push(issue)
+  }
+  return { kept, hidden }
 }
 
 /**
@@ -505,7 +580,7 @@ export async function scanPageOnEngine(
  * for the selector's tokens. Capped so a 200-issue page costs at most ten
  * rg runs; issues that already carry a framework pointer are skipped.
  */
-async function attachSourceCandidates<T extends { selector: string; source?: SourcePointer; sourceCandidates?: string[] }>(issues: T[], sourceRoot: string | undefined, remote: boolean): Promise<void> {
+async function attachSourceCandidates<T extends { selector: string; source?: SourcePointer; sourceCandidates?: string[]; unmappable?: string }>(issues: T[], sourceRoot: string | undefined, remote: boolean): Promise<void> {
   if (!sourceRoot || remote) return
   const cache = new Map<string, string[]>()
   let lookups = 0
@@ -517,7 +592,10 @@ async function attachSourceCandidates<T extends { selector: string; source?: Sou
       cache.set(i.selector, await findSourceCandidates(i.selector, sourceRoot))
     }
     const files = cache.get(i.selector)!
-    if (files.length) i.sourceCandidates = files
+    if (!files.length) continue
+    i.sourceCandidates = files
+    // The repo does mention it, so it is not markup from somewhere else.
+    if (i.unmappable === 'cmsRendered') delete i.unmappable
   }
 }
 
@@ -654,6 +732,7 @@ Every issue carries \`fix.op\` from a closed set — \`add-attribute\`, \`set-at
 - **contextual**: the op is known, the VALUE needs judgment (alt text, a label) — read \`html\` and \`message\`, then write it
 - **visual**: needs rendered output (contrast, focus ring, target size) — propose, never auto-apply
 On React ≤18 / Vue dev builds each issue also carries \`source\` (\`{file, line, column, component}\`) read from the live component tree — open that file directly instead of calling find_source. Pass \`sourceRoot\` (local only) to get \`sourceCandidates[]\` for production builds.
+When an issue has \`doNotPropose\`, do not propose a source fix for it. \`unmappable\` says why there is no source file. \`suppressed\` counts what the repo's \`.webability-mcp.json\` hides.
 
 ## Output controls (every scan tool)
 \`minImpact\`, \`rules[]\`, \`wcag[]\` narrow the result; \`format: "compact"\` prints one line per element with rule metadata once — use it by default in a coding loop, it is a fraction of the tokens.
@@ -725,6 +804,7 @@ const ALL_TOOLS = [
           viewport: { type: 'string', enum: ['desktop', 'tablet', 'mobile'], description: 'Viewport size (default: desktop)' },
           widgetView: { type: 'string', enum: ['source', 'applied'], description: 'Which DOM to measure when the page embeds the WebAbility widget. "source" (default) blocks our widget so the scan sees the site\'s own markup. "applied" waits for the widget to finish patching and measures the visitor\'s view — slower, and reported as `widget.visitorVerified: true` only when the widget confirmed it had finished.' },
           sourceRoot: { type: 'string', description: 'Local project root (local installs only). Issues without a framework `source` pointer get `sourceCandidates[]` — files whose contents match the selector\'s id/class/attribute tokens.' },
+          recheck: { type: 'boolean', description: 'Load the page again and mark each finding `reproductionStatus`: reproduced | intermittent. When the page carries the WebAbility script, also load it with the live fixes on and mark what they already handle `autoRemediated: true`. Two to three times slower, and `interactions` run on every load. Default false.' },
           ...COOKIES_PROPERTY,
           ...INTERACTIONS_PROPERTY,
           ...STORAGE_STATE_PROPERTY,
@@ -1612,10 +1692,12 @@ const dispatchTool = async (request: CallToolRequest, opts: ServerOptions = {}):
     const stepParse = parseInteractions(args?.interactions)
     if ('error' in stepParse) return toolError(`Error: ${stepParse.error}`)
 
+    const suppressions = opts.remote ? undefined : loadSuppressions(String(args?.sourceRoot || process.cwd()))
     try {
       const scanOptions: PageScanOptions = {
         rootSelector: args?.rootSelector as string | undefined,
         level: scanLevel(controls),
+        ...(suppressions ? { within: suppressions.entries.map((e) => e.selector) } : {}),
         // Only 'applied' is opt-in; anything else (absent, unknown) is the
         // default source view, so a typo never silently measures a patched page.
         ...(args?.widgetView === 'applied' ? { widget: 'applied' as const } : {}),
@@ -1629,10 +1711,11 @@ const dispatchTool = async (request: CallToolRequest, opts: ServerOptions = {}):
       // first and say what to do. Local stdio has no such limit.
       const deadlineMs = opts.scanPageDeadlineMs ?? HOSTED_CALL_DEADLINE_MS
       let scanned: Awaited<ReturnType<typeof scanPageOnEngine>>
+      const firstStarted = Date.now()
       try {
         scanned = opts.remote
-          ? await withDeadline((signal) => scanPageOnEngine(url, tunnel, args?.viewport, scanOptions, true, signal), scanBudgetLeft(deadlineMs), 'scan_page')
-          : await scanPageOnEngine(url, tunnel, args?.viewport, scanOptions, false)
+          ? await withDeadline((signal) => scanPageOnEngine(url, tunnel, args?.viewport, scanOptions, true, signal, opts.openSession), scanBudgetLeft(deadlineMs), 'scan_page')
+          : await scanPageOnEngine(url, tunnel, args?.viewport, scanOptions, false, undefined, opts.openSession)
       } catch (err) {
         if (err instanceof DeadlineError) {
           return toolError(`${url} took longer than ${deadlineMs / 1000}s to scan, so it stopped at the hosted limit for one tool call. Try again, or use start_audit for slow or large sites.`)
@@ -1688,6 +1771,17 @@ const dispatchTool = async (request: CallToolRequest, opts: ServerOptions = {}):
         }
       }
 
+      let recheck: Recheck | undefined
+      if (args?.recheck === true) {
+        const again = (signal?: AbortSignal) => recheckPage(scanned, (o) => scanPageOnEngine(url, tunnel, args?.viewport, { ...scanOptions, ...o }, Boolean(opts.remote), signal, opts.openSession), scanOptions.widget !== 'applied')
+        // The extra loads take about as long as the first. When they cannot
+        // fit the hosted budget, answer with what is measured and say so.
+        const fits = !opts.remote || scanBudgetLeft(deadlineMs) > Date.now() - firstStarted
+        recheck = fits
+          ? await (opts.remote ? withDeadline(again, scanBudgetLeft(deadlineMs), 'scan_page') : again()).catch(() => ({ note: ' The recheck ran out of time, so no finding says whether it came back on a second load.' }))
+          : { note: ' There was no time left for the recheck, so no finding says whether it came back on a second load.' }
+      }
+
       const projectIssue = (i: typeof result.issues[number]) => enrichIssue({
         id: i.id,
         impact: i.impact,
@@ -1699,7 +1793,7 @@ const dispatchTool = async (request: CallToolRequest, opts: ServerOptions = {}):
         fix: i.fix,
         ...(pointers[i.selector] ? { source: pointers[i.selector] } : {}),
       })
-      type ProjectedIssue = ReturnType<typeof projectIssue> & { sourceCandidates?: string[] }
+      type ProjectedIssue = ReturnType<typeof projectIssue> & FixGates & { sourceCandidates?: string[] }
 
       // The payload arrays are capped so a huge scan doesn't blow the tool-result
       // token budget. Surface the cap explicitly (bug: a 261-issue page silently
@@ -1722,7 +1816,20 @@ const dispatchTool = async (request: CallToolRequest, opts: ServerOptions = {}):
       // 4.1.1 Parsing is obsolete in WCAG 2.2 — those findings are dropped
       // (scanShaping.dropObsoleteParsing).
       const parsing = dropObsoleteParsing(result.issues.map(projectIssue) as ProjectedIssue[])
-      const projectedIssues: ProjectedIssue[] = bySeverityDesc(mergeSameElement(parsing.issues))
+      if (scanned.elements) markCmsRendered(scanned.elements.facts, framework?.framework)
+      const pageIssues: ProjectedIssue[] = bySeverityDesc(
+        withGates(mergeSameElement(parsing.issues), {
+          facts: scanned.elements?.facts ?? {},
+          engines: new Map(result.issues.map((i) => [i.id, i.source])),
+          judged: new Set((result.judged ?? []).map((j) => j.id)),
+          ...(recheck?.second ? { second: mergeSameElement(dropObsoleteParsing(recheck.second.map(projectIssue)).issues) } : {}),
+          ...(recheck?.remediated ? { remediated: recheck.remediated } : {}),
+        }),
+      )
+      // What the repo's own file hides leaves the list and the counts, and is
+      // reported beside them. The archive below keeps every finding.
+      const { kept: projectedIssues, hidden } = splitSuppressed(pageIssues, suppressions, scanned.finalUrl ?? url, scanned.elements)
+      const suppressed = suppressions && suppressedReport(suppressions, hidden.map((h) => h.by), [scanned.finalUrl ?? url], badSelectors(suppressions, scanned.elements))
       const mergedSummary = recountSummary(projectedIssues)
       await attachSourceCandidates(projectedIssues, args?.sourceRoot as string | undefined, Boolean(opts.remote))
       const filteredIssues = filterIssues(projectedIssues, controls)
@@ -1770,6 +1877,7 @@ const dispatchTool = async (request: CallToolRequest, opts: ServerOptions = {}):
         // or the visitor's patched view. Unknown is stated, never guessed.
         widget: result.widget,
         issues: capIssues,
+        ...(suppressed ? { suppressed } : {}),
         issuesReturned: capIssues.length,
         issueEntries,
         issuesTotal,
@@ -1793,11 +1901,13 @@ const dispatchTool = async (request: CallToolRequest, opts: ServerOptions = {}):
       const summary =
         setupLine +
         scanHeadline({ url, shown: shownSummary, ...(filtered ? { page: mergedSummary, filters: controlsList(controls) } : {}), issueEntries, collapsedGroups }) +
+        suppressedNote(suppressed) +
         widgetViewNote(result.widget) +
+        (recheck?.note ?? '') +
         note
 
       const response: ToolResponse = {
-        structuredContent: scanCard({ url, summary: shownSummary, issues: sortedIssues, issuesTotal, framework: payload.framework, level: scanLevel(controls), ...(filtered ? { filters: controlsList(controls), pageSummary: mergedSummary } : {}), at: new Date().toISOString() }),
+        structuredContent: scanCard({ url, summary: shownSummary, issues: sortedIssues, issuesTotal, framework: payload.framework, level: scanLevel(controls), ...(filtered ? { filters: controlsList(controls), pageSummary: mergedSummary } : {}), ...(suppressed ? { suppressed } : {}), at: new Date().toISOString() }),
         content: [
           { type: 'text', text: summary },
           renderFindings(
@@ -1827,15 +1937,15 @@ const dispatchTool = async (request: CallToolRequest, opts: ServerOptions = {}):
                   {
                     ...payload,
                     // The archive is the whole page, whatever the caller filtered.
-                    summary: mergedSummary,
+                    summary: recountSummary(pageIssues),
                     pageSummary: undefined,
                     filters: undefined,
                     truncated: false,
                     counts: undefined,
-                    issues: projectedIssues,
-                    issuesReturned: projectedIssues.length,
-                    issueEntries: projectedIssues.length,
-                    issuesTotal: projectedIssues.length,
+                    issues: pageIssues,
+                    issuesReturned: pageIssues.length,
+                    issueEntries: pageIssues.length,
+                    issuesTotal: pageIssues.length,
                   },
                   null,
                   2,
@@ -2185,38 +2295,10 @@ const dispatchTool = async (request: CallToolRequest, opts: ServerOptions = {}):
         : await scanBoth()
       const firstPairMs = Date.now() - firstPairStarted
 
-      // Match key. WebAbility/axe ids are `<engine>-<rule>-<selector hash>` and
-      // stable across scans. Legacy ids from archived scans (the removed
-      // HTML_CodeSniffer engine, `htmlcs-3-<hash>`) and deep ids embed the
-      // result INDEX, which shifts whenever any earlier finding changes — keyed
-      // by id they would read as one fixed + one new. Key those by rule +
-      // criterion + selector instead.
-      // Two things make an id useless as a diff key: legacy htmlcs / deep
-      // ids carry the result INDEX, and any engine's hash covers the selector —
-      // which changes every load when a framework mints the element id
-      // (Google Sign-In `gsi_<n>_<n>`, Radix / Headless UI / MUI counters,
-      // React `:r1:`). Both fall back to engine|rule|criterion|selector, with
-      // the generated token wildcarded, so the same element on two loads
-      // lands in remaining[] instead of fixed[] + new[].
-      const GENERATED_ID = /(#|\bid=["']?)(?:gsi|radix|headlessui|mui|react-aria|rc|chakra|mantine|downshift|floating-ui)[_-][^\s.>#\[\]:"']*|#[^\s.>#\[]*\d{3,}[^\s.>#\[]*|:r[0-9a-z]+:/g
-      const stableSelector = (sel: string) => sel.replace(GENERATED_ID, '#*')
-      const keyOf = (i: Projected & { type?: string; wcag?: string; selector?: string; rules?: string[] }) => {
-        // Accessible-name findings are merged across engines; the merged id is
-        // whichever engine had the richest fix, so it can change between two
-        // scans of one element. Key them by element instead.
-        const nameKey = nameFamilyKey(i)
-        if (nameKey) return `${nameKey.replace(GENERATED_ID, '#*')}`
-        const sel = String(i.selector ?? '')
-        const unstable = /^(htmlcs|deep)-\d+-/.test(i.id) || GENERATED_ID.test(sel)
-        GENERATED_ID.lastIndex = 0
-        return unstable ? `${i.id.split('-')[0]}|${i.type}|${i.wcag}|${stableSelector(sel)}` : i.id
-      }
-      const counts = (list: Projected[]) => {
-        const m = new Map<string, number>()
-        for (const i of list) { const k = keyOf(i); m.set(k, (m.get(k) ?? 0) + 1) }
-        return m
-      }
-      const take = (m: Map<string, number>, k: string) => { const n = m.get(k) ?? 0; if (n > 0) m.set(k, n - 1); return n > 0 }
+      // Match key and multiset helpers: scanShaping.findingKey.
+      const keyOf = (i: Projected) => findingKey(i)
+      const counts = (list: Projected[]) => countFindings(list)
+      const take = takeFinding
       const diff = (a: Projected[], b: Projected[]) => {
         // Multiset match: each baseline finding absorbs at most ONE current
         // finding with the same key, so a second equivalent element (two Radix
@@ -2498,7 +2580,9 @@ const dispatchTool = async (request: CallToolRequest, opts: ServerOptions = {}):
       status: 'scanned' | 'nav_failed' | 'scan_failed' | 'redirected_duplicate' | 'duplicate_request' | 'skipped_cap' | 'blocked' | 'auth_redirect'
       finalUrl?: string
       reason?: string
+      /** Every finding on the page; `hidden` are the ids the repo's file suppresses. */
       issues?: any[]
+      hidden?: Set<string>
     }
 
     const requested = [startUrl, ...autoNav].map(normalizeUrlArg)
@@ -2506,6 +2590,30 @@ const dispatchTool = async (request: CallToolRequest, opts: ServerOptions = {}):
 
     try {
       const flowContext = { viewport: { width: 1280, height: 720 }, ...(storageState ? { storageState } : {}) }
+      // Same per-issue projection scan_page returns, so a finding in a
+      // multi-page flow is exactly as actionable as a single-page scan
+      // (carries the fix payload).
+      const projectIssue = (i: any) => enrichIssue({
+        id: i.id,
+        impact: i.impact,
+        wcag: i.wcag,
+        type: i.type,
+        message: i.message,
+        selector: i.selector,
+        html: i.html?.slice(0, 400),
+        fix: i.fix,
+        // core's `source` is the ENGINE name ('webability' | 'axe');
+        // only the pointer object attached above is a source pointer.
+        ...(i.source && typeof i.source === 'object' ? { source: i.source } : {}),
+      })
+
+      // Read per page, used once the pages are combined.
+      const suppressions = opts.remote ? undefined : loadSuppressions(String(args?.sourceRoot || process.cwd()))
+      const flowHidden = new Map<string, Suppression>()
+      const flowBadSelectors = new Set<string>()
+      const flowEngines = new Map<string, string>()
+      const flowJudged = new Set<string>()
+      const flowFacts: Record<string, ElementFacts> = {}
       const flowSetup: InteractionOutcome[] = []
       let flowSetupPending = flowStepParse.steps.length > 0
       const session = await openSession({
@@ -2591,8 +2699,26 @@ const dispatchTool = async (request: CallToolRequest, opts: ServerOptions = {}):
             } else {
               // Framework source pointers, read while this page's DOM is still open.
               const pointers = await collectSourcePointers(page, r.issues.map((i) => i.selector))
+              const elements = await readElementFacts(page, r.issues.map((i) => i.selector), suppressions?.entries.map((e) => e.selector))
+              // Suppression is decided per page (an entry can name a url), on the
+              // same merged findings scan_page lists, before pages are combined.
+              const merged = mergeSameElement<ReturnType<typeof projectIssue> & { id: string; alsoReportedAs?: string[] }>(r.issues.map(projectIssue))
+              const drop = new Set<string>()
+              for (const h of splitSuppressed(merged, suppressions, finalUrl, elements).hidden) {
+                for (const id of [h.issue.id, ...(h.issue.alsoReportedAs ?? [])]) drop.add(id)
+                flowHidden.set(h.issue.id, h.by)
+              }
+              if (suppressions) for (const sel of badSelectors(suppressions, elements)) flowBadSelectors.add(sel)
+              markCmsRendered(elements.facts, (await detectPageStack(page)).framework)
+              // Two pages can use one selector for different elements: say nothing about those.
+              for (const [sel, fact] of Object.entries(elements.facts)) {
+                const seen = flowFacts[sel]
+                flowFacts[sel] = seen && (seen.unmappable !== fact.unmappable || seen.thirdParty !== fact.thirdParty) ? { within: [] } : fact
+              }
+              for (const i of r.issues) flowEngines.set(i.id, i.source)
+              for (const j of r.judged ?? []) flowJudged.add(j.id)
               const withSource = (list: typeof r.issues) => list.map((i) => (pointers[i.selector] ? { ...i, source: pointers[i.selector] } : i))
-              outcomes.push({ requested: target, status: 'scanned', finalUrl, issues: withSource(r.issues) })
+              outcomes.push({ requested: target, status: 'scanned', finalUrl, issues: withSource(r.issues), hidden: drop })
               scannedCount++
             }
           } catch (err) {
@@ -2612,33 +2738,17 @@ const dispatchTool = async (request: CallToolRequest, opts: ServerOptions = {}):
         await session.close()
       }
 
-      // Same per-issue projection scan_page returns, so a finding in a
-      // multi-page flow is exactly as actionable as a single-page scan
-      // (carries the fix payload).
-      const projectIssue = (i: any) => enrichIssue({
-        id: i.id,
-        impact: i.impact,
-        wcag: i.wcag,
-        type: i.type,
-        message: i.message,
-        selector: i.selector,
-        html: i.html?.slice(0, 400),
-        fix: i.fix,
-        // core's `source` is the ENGINE name ('webability' | 'axe');
-        // only the pointer object attached above is a source pointer.
-        ...(i.source && typeof i.source === 'object' ? { source: i.source } : {}),
-      })
-
       const scannedPages = outcomes.filter((o) => o.status === 'scanned')
       const droppedPages = outcomes.filter((o) => o.status !== 'scanned')
       const authRedirects = outcomes.filter((o) => o.status === 'auth_redirect')
 
       // Dedupe across pages — same type+selector+wcag = one finding, tracking
       // which pages it appeared on. 
-      const dedupAcrossPages = () => {
+      const shown = (o: PageOutcome): any[] => (o.issues ?? []).filter((i) => !o.hidden?.has(i.id))
+      const dedupAcrossPages = (issuesOf: (o: PageOutcome) => any[]) => {
         const map = new Map<string, any & { foundOn: string[] }>()
         for (const pr of scannedPages) {
-          for (const issue of ((pr as any).issues as any[]) || []) {
+          for (const issue of issuesOf(pr)) {
             const k = `${issue.type}::${issue.selector}::${issue.wcag}`
             const existing = map.get(k)
             if (existing) {
@@ -2656,9 +2766,14 @@ const dispatchTool = async (request: CallToolRequest, opts: ServerOptions = {}):
       // a lower-severity one that happened to be deduped first.
       // Same-element findings that are one problem across engines merge
       // first (foundOn is unioned), as in scan_page.
-      const parsing = dropObsoleteParsing(dedupAcrossPages())
-      const allUnique = bySeverityDesc(mergeSameElement(parsing.issues))
+      const parsing = dropObsoleteParsing(dedupAcrossPages(shown))
+      const finish = (list: typeof parsing.issues) => bySeverityDesc(withGates(mergeSameElement(list), { facts: flowFacts, engines: flowEngines, judged: flowJudged }))
+      const allUnique = finish(parsing.issues)
+      // The archive keeps what the file hides, as scan_page's does.
+      const everything = flowHidden.size ? finish(dropObsoleteParsing(dedupAcrossPages((o) => o.issues ?? [])).issues) : allUnique
+      const flowSuppressed = suppressions && suppressedReport(suppressions, [...flowHidden.values()], outcomes.flatMap((o) => (o.status === 'scanned' && o.finalUrl ? [o.finalUrl] : [])), [...flowBadSelectors])
       await attachSourceCandidates(allUnique as any[], args?.sourceRoot as string | undefined, Boolean(opts.remote))
+      if (everything !== allUnique) await attachSourceCandidates(everything as any[], args?.sourceRoot as string | undefined, Boolean(opts.remote))
       const unique = filterIssues(allUnique as any[], flowControls)
       // Repeats of one rule with one fix → one entry with `count`.
       const collapsedIssues = collapseRepeats(unique, flowControls)
@@ -2685,7 +2800,7 @@ const dispatchTool = async (request: CallToolRequest, opts: ServerOptions = {}):
           ...(o.finalUrl ? { finalUrl: o.finalUrl } : {}),
           ...(o.reason ? { reason: o.reason } : {}),
           ...(o.status === 'scanned'
-            ? { issueCount: mergeSameElement((o.issues ?? []).map(projectIssue)).length }
+            ? { issueCount: mergeSameElement(shown(o).map(projectIssue)).length }
             : {}),
         })),
         summary: {
@@ -2699,6 +2814,7 @@ const dispatchTool = async (request: CallToolRequest, opts: ServerOptions = {}):
         offset: flowOffset,
         nextOffset: flowNextOffset,
         issues: capIssues,
+        ...(flowSuppressed ? { suppressed: flowSuppressed } : {}),
         issueEntries: collapsedIssues.list.length,
         issuesTotal: unique.length,
         ...(collapsedGroups > 0
@@ -2759,7 +2875,7 @@ const dispatchTool = async (request: CallToolRequest, opts: ServerOptions = {}):
               `Pages requested: ${requested.length}\n` +
               `Pages scanned: ${scannedPages.length}\n` +
               (droppedPages.length > 0 ? `Pages dropped: ${droppedPages.length} (see below)\n` : '') +
-              `Unique high-confidence issues: ${unique.length}${isFiltered(flowControls) ? describeControls(flowControls) : ''}\n` +
+              `Unique high-confidence issues: ${unique.length}${isFiltered(flowControls) ? describeControls(flowControls) : ''}${flowSuppressed ? `.${suppressedNote(flowSuppressed)}` : ''}\n` +
               (isFiltered(flowControls)
                 ? `Whole flow, before filters: ${allUnique.length} unique issue(s), that is the total to report (\`summary\` counts the filtered set, \`pageSummary\` the whole flow).\n`
                 : '') +
@@ -2783,7 +2899,7 @@ const dispatchTool = async (request: CallToolRequest, opts: ServerOptions = {}):
               text:
                 '```json\n' +
                 JSON.stringify(
-                  { ...payload, summary: { uniqueIssues: allUnique.length, pagesDropped: droppedPages.length }, pageSummary: undefined, filters: undefined, truncated: false, counts: undefined, issues: allUnique, issueEntries: allUnique.length, issuesTotal: allUnique.length },
+                  { ...payload, summary: { uniqueIssues: everything.length, pagesDropped: droppedPages.length }, pageSummary: undefined, filters: undefined, truncated: false, counts: undefined, issues: everything, issueEntries: everything.length, issuesTotal: everything.length },
                   null,
                   2,
                 ) +

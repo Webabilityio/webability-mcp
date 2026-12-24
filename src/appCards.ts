@@ -15,6 +15,8 @@
  */
 
 export const CARD_RESOURCE_URI = 'ui://webability/result-card.html'
+import type { SuppressedReport } from './suppressions.js'
+
 export const CARD_MIME_TYPE = 'text/html;profile=mcp-app'
 export const CARD_TOOLS: ReadonlySet<string> = new Set(['scan_page', 'verify_fix'])
 
@@ -86,6 +88,8 @@ export type ScanCard = {
    */
   topIssues: Array<{ type?: string; wcag?: string; impact?: string; selector?: string; examples?: string[]; message?: string; count?: number }>
   reportUrl: string
+  /** Issues the repo's own file hides; they are not in the counts above. */
+  suppressed?: SuppressedReport
 }
 
 export type VerifyCard = {
@@ -108,7 +112,7 @@ export type VerifyCard = {
 
 const clip = (s: unknown, n: number) => (typeof s === 'string' ? (s.length > n ? s.slice(0, n - 1) + '…' : s) : undefined)
 
-export function scanCard(p: { url: string; summary: Summary; issues: readonly Finding[]; issuesTotal: number; framework?: string; level?: 'A' | 'AA' | 'AAA'; filters?: string; pageSummary?: Summary; at?: string }): ScanCard {
+export function scanCard(p: { url: string; summary: Summary; issues: readonly Finding[]; issuesTotal: number; framework?: string; level?: 'A' | 'AA' | 'AAA'; filters?: string; pageSummary?: Summary; suppressed?: SuppressedReport; at?: string }): ScanCard {
   return {
     kind: 'scan',
     ...(p.at ? { at: p.at } : {}),
@@ -131,6 +135,7 @@ export function scanCard(p: { url: string; summary: Summary; issues: readonly Fi
       }
     }),
     reportUrl: `${REPORT_PAGE}?url=${encodeURIComponent(p.url)}`,
+    ...(p.suppressed ? { suppressed: p.suppressed } : {}),
   }
 }
 

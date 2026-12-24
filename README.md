@@ -211,7 +211,31 @@ On a React ≤18 or Vue dev build, `scan_page`, `flow_scan` and `diff_scan` read
 { "selector": "img#hero", "source": { "framework": "react", "file": "/app/src/Hero.tsx", "line": 12, "column": 5, "component": "Hero" } }
 ```
 
-Open that file — no `find_source` round-trip. React 19 dropped `_debugSource`; there you still get `component`. Production builds have no tree; pass `sourceRoot` (Lite only) and issues without a pointer get `sourceCandidates[]` from a token grep of the selector.
+Open that file — no `find_source` round-trip. React 19 dropped `_debugSource`; there the position comes from the JSX call or `_debugStack`. Production builds have no tree; pass `sourceRoot` (Lite only) and issues without a pointer get `sourceCandidates[]` from a token grep of the selector.
+
+## Before you edit: what each finding says (since v1.14.0)
+
+These fields appear only when the scan measured them. A missing field means "not measured", never "fine".
+
+| Field | Values | Set when |
+|-------|--------|----------|
+| `unmappable` | `pageShell` · `thirdPartyIframe` · `shadowDom` · `cmsRendered` · `rsc` · `ownerStackCap` | The finding has no `source.file`, and the page shows why |
+| `reproductionStatus` | `reproduced` · `intermittent` | `recheck: true`: a second load did or did not show it again |
+| `falsePositiveLikelihood` | `low` · `medium` · `high` | `low`: both engines report it. `medium`: the engines could not decide, and a pixel measurement or the AI judge did (see `judged[]`). `high`: the second load did not show it |
+| `autoRemediated` | `true` | `recheck: true` on a page with the WebAbility script: with the live fixes on, the element changed and passes, and no rule for its criterion was left undecided. Visitors are covered; your source still has the defect |
+| `doNotPropose` | `thirdPartyIframe` · `intermittent` | A source edit should not be proposed, and why |
+
+`rsc` is a React server component. `ownerStackCap` is React 19's limit of 10,000 tracked elements. `recheck` is a `scan_page` option. It loads the page two or three times, and your `interactions` run on every load.
+
+## Suppress known findings: `.webability-mcp.json` (since v1.14.0)
+
+Commit this file to the root of your repo. Local installs read it from `sourceRoot`, or from the folder the server runs in. The hosted server never reads it.
+
+```json
+{ "suppress": [{ "rule": "contrast_insufficient", "selector": ".legacy-badge", "url": "/pricing*", "reason": "Rebrand lands in Q1" }] }
+```
+
+`rule` and `reason` are required. `rule` is the issue's `type`, exactly as the scan prints it. `selector` matches the element or anything inside it. `url` matches the page path or the full URL, and `*` is the only wildcard. `scan_page` and `flow_scan` leave suppressed findings out of `issues` and `summary`, and always report how many in `suppressed`. An entry that cannot be used is ignored and named, and an entry that matched nothing is listed in `suppressed.unused`. `verify_fix`, `diff_scan` and the `scan_history` archive still see every finding.
 
 ## Output controls (since v1.6.0)
 

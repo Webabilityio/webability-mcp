@@ -267,7 +267,14 @@ const READ_POINTERS_SOURCE = String.raw`
       while (node && hops < 50) {
         if (!src && node._debugSource) src = node._debugSource;
         if (!src && jsxSources && node.memoizedProps) src = jsxSources.get(node.memoizedProps);
-        if (!src && node._debugStack && node._debugStack.stack) src = parseDebugStack(node._debugStack.stack);
+        if (!src && node._debugStack && node._debugStack.stack) {
+          // A server component's stack names a compiled server chunk, and past
+          // React's 10,000-element cap every element shares one stack inside
+          // React. Neither is this element's source, nor is a parent's file:
+          // name no file (fixGates.ts says which case it is).
+          if (/:\/\/React\/|UnknownOwner/.test(node._debugStack.stack)) src = {};
+          else src = parseDebugStack(node._debugStack.stack);
+        }
         if (!component && typeof node.type !== 'string') { const n = nameOf(node.type); if (n) component = n; }
         if (src && component) break;
         node = node._debugOwner || node.return;

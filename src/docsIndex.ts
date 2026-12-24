@@ -197,10 +197,12 @@ export const DOCS: DocEntry[] = [
     id: 'output-shape',
     title: 'What a scan result contains: issues, judged, summary, nextOffset',
     tools: ['scan_page', 'flow_scan', 'scan_html', 'diff_scan'],
-    keywords: ['result', 'shape', 'json', 'issue', 'selector', 'judged', 'summary', 'truncated', 'pages', 'outcome', 'fields'],
+    keywords: ['result', 'shape', 'json', 'issue', 'selector', 'judged', 'summary', 'truncated', 'pages', 'outcome', 'fields', 'suppress', 'suppressed', 'ignore', 'unmappable', 'recheck', 'reproductionStatus', 'falsePositiveLikelihood', 'autoRemediated', 'doNotPropose'],
     body: [
       'A scan result carries `issues` (violations the engines stand behind) and a `summary`. Findings the engines cannot decide are settled by the AI judge and appear either as a violation with a fix, or as a pass in `judged[]` with its reason. Anything neither engine nor judge can settle is dropped — never listed as "needs review".',
       'Each issue: message, type (rule id), wcag, selector, html, impact, fix {op, attribute?, value?}, fixability, and — on React <=18 / Vue dev builds — `source` {file, line, column, component}. On a production build pass sourceRoot (local installs) to get sourceCandidates[].',
+      'Before you edit source, read these; each is absent when it was not measured. `unmappable`: why there is no source file (pageShell, thirdPartyIframe, shadowDom, cmsRendered, rsc, ownerStackCap). `doNotPropose`: do not propose a source fix (a frame from another site, or the finding did not come back). `falsePositiveLikelihood`: low | medium | high. With scan_page recheck: true, `reproductionStatus` (reproduced | intermittent) and `autoRemediated` (the live fixes already cover visitors; the source still has the defect).',
+      'Local installs read `.webability-mcp.json` from sourceRoot or the working folder: { "suppress": [{ "rule", "selector"?, "url"?, "reason" }] }. scan_page and flow_scan leave matches out of `issues` and count them in `suppressed`.',
       'flow_scan returns one consolidated report plus `pages[]`: every requested URL gets an explicit outcome (scanned / nav_failed / scan_failed / redirected_duplicate / duplicate_request / skipped_cap / blocked / auth_redirect). A page is never silently dropped; read pages[] before claiming a journey is clean.',
       'Output is capped. When it is, the response says so and carries nextOffset (paging) or truncation counts per rule (check_aria: nodesTotal + truncated, raise nodeLimit). Counts you did not see are not zero.',
     ].join('\n'),
