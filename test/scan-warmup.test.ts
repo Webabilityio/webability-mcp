@@ -101,7 +101,8 @@ test('a deadline on a ready thread terminates it, and the replacement warms up i
 test("a queued call's deadline never fails a scan that is still inside its own budget", async () => {
   // Warm first, so the long scan runs on a ready thread.
   await fastScanHtml(SMALL)
-  const long = fastScanHtml(spans(240), { deadlineMs: 24_000 })
+  // This scan must finish, so its budget is one a loaded runner cannot use up (24 s was not enough on CI).
+  const long = fastScanHtml(spans(240), { deadlineMs: 120_000 })
   // Both queue behind the long scan and time out while still queued.
   const queuedA = fastScanHtml(SMALL, { deadlineMs: 100 }).then(() => 'ok', (e: Error) => e.name)
   const queuedB = fastScanHtml(SMALL, { deadlineMs: 300 }).then(() => 'ok', (e: Error) => e.name)

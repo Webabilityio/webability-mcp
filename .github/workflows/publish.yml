@@ -94,6 +94,8 @@ jobs:
           # Install Chromium once, up front. Otherwise each test process
           # downloads it on first use, and a parallel download overwrites the
           # binary while another process launches it (spawn ETXTBSY).
+          # Outside HOME: tests that set their own HOME must find it too.
+          export PLAYWRIGHT_BROWSERS_PATH="$RUNNER_TEMP/ms-playwright"
           pnpm exec playwright install chromium
           pnpm test
 

@@ -313,7 +313,8 @@ test('deadline: an aborted scan leaves the scanning chain healthy', async () => 
   // The abandoned scan may still own the shared window until it settles; the
   // next scan must still produce a real result for ITS document (never an empty
   // or clobbered one written mid-abort).
-  const r = await fastScanHtml(SMALL, { deadlineMs: 24_000 })
+  // This scan must finish, so its budget is one a loaded runner cannot use up (24 s was not enough on CI).
+  const r = await fastScanHtml(SMALL, { deadlineMs: 120_000 })
   const ids = r.issues.map((i) => i.type)
   assert.ok(ids.includes('image-alt') || ids.includes('missing_alt'), `post-abort scan missed the img: ${ids}`)
   assert.ok(ids.includes('button-name') || ids.includes('unlabeled_button'), `post-abort scan missed the button: ${ids}`)
@@ -380,7 +381,8 @@ test('the scan runs off the main thread: jsdom is never bridged into this realm'
   // set. It must now stay absent: a worker's globals are its own. (Responsiveness
   // under a real scan is measured end-to-end over HTTP: /health answered 399
   // times during a 21.9 s scan, worst 26 ms.)
-  const r = await fastScanHtml(spans(200), { deadlineMs: 24_000 })
+  // This scan must finish, so its budget is one a loaded runner cannot use up (24 s was not enough on CI).
+  const r = await fastScanHtml(spans(200), { deadlineMs: 120_000 })
   assert.ok(r.issues.length >= 1, 'the scan must produce findings')
   assert.ok(r.durationMs > 0, 'the worker reports its own scan duration')
   assert.equal((globalThis as { document?: unknown }).document, undefined, 'the engine thread owns the document; this realm must not be given one')
