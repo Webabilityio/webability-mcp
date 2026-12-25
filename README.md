@@ -220,7 +220,7 @@ These fields appear only when the scan measured them. A missing field means "not
 | Field | Values | Set when |
 |-------|--------|----------|
 | `unmappable` | `pageShell` · `thirdPartyIframe` · `shadowDom` · `cmsRendered` · `rsc` · `ownerStackCap` | The finding has no `source.file`, and the page shows why |
-| `reproductionStatus` | `reproduced` · `intermittent` | `recheck: true`: a second load did or did not show it again |
+| `reproductionStatus` | `reproduced` · `intermittent` | `recheck: true`: a second load did or did not show it again. Missing when the page changed too much to tell |
 | `falsePositiveLikelihood` | `low` · `medium` · `high` | `low`: both engines report it. `medium`: the engines could not decide, and a pixel measurement or the AI judge did (see `judged[]`). `high`: the second load did not show it |
 | `autoRemediated` | `true` | `recheck: true` on a page with the WebAbility script: with the live fixes on, the element changed and passes, and no rule for its criterion was left undecided. Visitors are covered; your source still has the defect |
 | `doNotPropose` | `thirdPartyIframe` · `intermittent` | A source edit should not be proposed, and why |

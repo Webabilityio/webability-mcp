@@ -10,7 +10,7 @@
  *   doNotPropose             the reason a source fix should not be proposed
  */
 import type { IssueRow } from './outputControls.js'
-import { countFindings, findingKey, nameFamilyKey, takeFinding } from './scanShaping.js'
+import { findingKey, nameFamilyKey } from './scanShaping.js'
 
 export type Unmappable = 'pageShell' | 'thirdPartyIframe' | 'shadowDom' | 'cmsRendered' | 'rsc' | 'ownerStackCap'
 
@@ -167,14 +167,33 @@ function likelihoodOf(ids: string[], e: GateEvidence, repro: FixGates['reproduct
   return measured.length === 0 ? 'medium' : undefined
 }
 
+/**
+ * Did each finding come back on the second load? A selector is only as stable as
+ * the rest of the page: one more button elsewhere turns `button` into
+ * `.in-shadow`, and the same element then looks gone. So a finding whose key is
+ * missing is matched by its markup, and while a finding of its kind on the second
+ * load is still unexplained, nothing is claimed.
+ */
+function reproductionOf(first: readonly IssueRow[], second: readonly IssueRow[]): FixGates['reproductionStatus'][] {
+  const left = [...second]
+  const take = (same: (s: IssueRow) => boolean): boolean => {
+    const at = left.findIndex(same)
+    if (at >= 0) left.splice(at, 1)
+    return at >= 0
+  }
+  const byKey = first.map((i) => take((s) => findingKey(s) === findingKey(i)))
+  const back = first.map((i, n) => byKey[n] || (!!i.html && take((s) => s.html === i.html && family(s) === family(i))))
+  return first.map((i, n) => (back[n] ? 'reproduced' : left.some((s) => family(s) === family(i)) ? undefined : 'intermittent'))
+}
+
 export function withGates<T extends Finding>(list: readonly T[], e: GateEvidence): (T & FixGates)[] {
-  const left = e.second ? countFindings(e.second) : undefined
-  return list.map((i) => {
+  const repro = e.second ? reproductionOf(list, e.second) : undefined
+  return list.map((i, n) => {
     const ids = [i.id, ...(i.alsoReportedAs ?? [])]
     const fact = e.facts[i.selector!]
     const foreign = fact?.thirdParty === true
     const unmappable = i.source?.file ? undefined : foreign ? 'thirdPartyIframe' : fact?.unmappable
-    const reproductionStatus = left ? (takeFinding(left, findingKey(i)) ? 'reproduced' : 'intermittent') : undefined
+    const reproductionStatus = repro?.[n]
     const falsePositiveLikelihood = likelihoodOf(ids, e, reproductionStatus)
     const autoRemediated = reproductionStatus === 'reproduced' && ids.every((id) => e.remediated?.has(id) && !e.judged.has(id))
     const doNotPropose = foreign ? 'thirdPartyIframe' : reproductionStatus === 'intermittent' ? 'intermittent' : undefined

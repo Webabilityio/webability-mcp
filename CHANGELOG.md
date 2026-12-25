@@ -8,6 +8,12 @@ Publishing needs `repository.url` to match the publishing repo), not from the
 private monorepo — so a release here is: bump `package.json` + `server.json` in
 this tree, mirror, then publish. See `docs/releases/2026-11-30-tool-output-contract.md`.
 
+## [1.14.1] — 2026-12-24
+
+### Fixed
+
+- `scan_page` with `recheck`: a finding whose selector changed between the two loads was marked `intermittent` and `doNotPropose`, although the same element failed both times. It is now matched by its markup, and nothing is claimed when the page changed too much to tell.
+
 ## [1.14.0] — 2026-12-24
 
 ### Added

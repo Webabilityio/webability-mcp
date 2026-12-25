@@ -38,6 +38,7 @@ const REACT = `
 </script>`
 
 let flaky = 0
+let moved = 0
 const pages: Record<string, () => string> = {
   '/shadow': () => doc(SHADOW),
   '/react': () => doc(REACT),
@@ -45,6 +46,8 @@ const pages: Record<string, () => string> = {
   '/stable': () => doc(`<img id="hero" src="${GIF}">`),
   // Broken on the first load only.
   '/flaky': () => doc(`<img id="hero" src="${GIF}">${flaky++ === 0 ? `<button id="late"></button>` : ''}`),
+  // The first load has one more button, so the one that stays needs a longer selector there.
+  '/moved': () => doc(`<button></button>${moved++ === 0 ? '<button class="once"></button>' : ''}`),
   '/list': () => doc(`<div class="legacy"><img id="old" src="${GIF}"></div><img id="new" src="${GIF}">`),
   '/two': () => doc(`<div class="legacy"><img id="old" src="${GIF}"></div><button id="b2"></button>`),
   '/live': () => doc(`<img id="fixed" src="${GIF}"><img id="gone" src="${GIF}"><img id="still" src="${GIF}"><script src="https://widget.webability.io/widget.min.js"></script>`),
@@ -125,6 +128,20 @@ test('recheck: a finding that comes back is reproduced, one that does not is not
   const late = on(issues, 'late')
   assert.deepEqual([late.reproductionStatus, late.falsePositiveLikelihood, late.doNotPropose], ['intermittent', 'high', 'intermittent'])
   assert.match(String(res.content[0].text), /Rechecked on a second load/)
+})
+
+test('recheck: a finding whose selector changed between loads is not called intermittent', async () => {
+  moved = 0
+  const { issues } = json(await call('scan_page', { url: at('/moved'), recheck: true }))
+  const stays = issues.find((i: any) => /^<button><\/button>$/.test(i.html))
+  assert.match(stays.selector, /nth-of-type/, 'the second load has one button, which needs no position')
+  assert.equal(stays.reproductionStatus, 'reproduced')
+  assert.equal('doNotPropose' in stays, false)
+  assert.equal(on(issues, 'once').reproductionStatus, 'intermittent')
+  // Same rule, other selector, other markup: it may be the same element, so nothing is said.
+  const row = (selector: string, html: string) => ({ id: selector, type: 'x', selector, html })
+  const [unsure] = withGates([row('.a', '<b>1</b>')], { facts: {}, engines: new Map(), judged: new Set(), second: [row('b', '<b>2</b>')] })
+  assert.deepEqual([unsure!.reproductionStatus, unsure!.falsePositiveLikelihood, unsure!.doNotPropose], [undefined, undefined, undefined])
 })
 
 test('likelihood follows the evidence: two engines low, judge only medium, one engine unclaimed', () => {
