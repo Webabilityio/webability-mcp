@@ -203,12 +203,25 @@ function sendTooLarge(res: ServerResponse, limit: number, jsonRpc: boolean) {
   )
 }
 
-const httpServer = createHttpServer(async (req, res) => {
+/** The request's URL, or null when the path (`//`) or the Host header cannot be parsed. */
+function requestUrl(req: IncomingMessage): URL | null {
+  try {
+    return new URL(req.url || '/', `http://${req.headers.host || 'localhost'}`)
+  } catch {
+    return null
+  }
+}
+
+async function handleRequest(req: IncomingMessage, res: ServerResponse): Promise<void> {
   // Every response from this origin gets them (#1457). Set before any branch
   // writes a status line, so a route added later cannot miss them; the OAuth
   // HTML pages override just the CSP (securityHeaders.ts).
   setSecurityHeaders(res)
-  const url = new URL(req.url || '/', `http://${req.headers.host || 'localhost'}`)
+  const url = requestUrl(req)
+  if (!url) {
+    sendJson(res, 400, { error: 'invalid_request', error_description: 'The request path or Host header is not valid.' })
+    return
+  }
   // The caller's address for every rate budget below (OAuth sign-in and the
   // per-path gates); one read, so the proxies are only trusted once.
   const ip = clientIp(req.headers, req.socket.remoteAddress)
@@ -573,6 +586,15 @@ const httpServer = createHttpServer(async (req, res) => {
       sendJson(res, 500, { jsonrpc: '2.0', error: { code: -32603, message: 'Internal server error' }, id: null })
     }
   }
+}
+
+// An unhandled rejection ends the process, and with it every other caller's scan.
+const httpServer = createHttpServer((req, res) => {
+  handleRequest(req, res).catch((err) => {
+    console.error('[mcp-http] unhandled request error:', err)
+    if (res.headersSent) res.destroy()
+    else sendJson(res, 500, { error: 'server_error' })
+  })
 })
 
 // The OAuth server cannot issue a client_id or a bound refresh token without

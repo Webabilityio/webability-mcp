@@ -10,7 +10,7 @@
 import assert from 'node:assert/strict'
 import { spawn, type ChildProcess } from 'node:child_process'
 import { createServer, type Server } from 'node:http'
-import type { AddressInfo } from 'node:net'
+import { connect, type AddressInfo } from 'node:net'
 import { dirname, join } from 'node:path'
 
 import { INFO_URL, infoMarkdown } from '../src/info.ts'
@@ -112,4 +112,22 @@ test('GET /llms.txt serves the same catalog an agent would read as a resource', 
   assert.equal(strip(body), strip(infoMarkdown()), 'llms.txt must be the resource text')
   assert.ok(body.includes(`- This document: ${BASE}/llms.txt`), `llms.txt must cite the origin it is served from: ${body.slice(-200)}`)
   assert.ok(body.includes(`- Server card: ${BASE}/.well-known/mcp/server-card.json`))
+})
+
+/** The status line for a request that `fetch` would refuse to send. */
+function rawStatus(request: string): Promise<string> {
+  return new Promise((resolve, reject) => {
+    const socket = connect(Number(new URL(BASE).port), '127.0.0.1', () => socket.write(request))
+    let reply = ''
+    socket.on('data', (chunk) => (reply += chunk))
+    socket.on('close', () => resolve(reply.split('\r\n')[0] ?? ''))
+    socket.on('error', reject)
+  })
+}
+
+test('a path or Host header that is not a URL is a 400, and the server stays up', async () => {
+  // Both used to throw outside every catch, which ended the process.
+  assert.equal(await rawStatus('GET // HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n'), 'HTTP/1.1 400 Bad Request')
+  assert.equal(await rawStatus('GET /health HTTP/1.1\r\nHost: a b\r\nConnection: close\r\n\r\n'), 'HTTP/1.1 400 Bad Request')
+  assert.equal((await fetch(`${BASE}/health`)).status, 200)
 })
