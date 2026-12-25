@@ -220,6 +220,15 @@ test('a filtered zero is not shown as a clean page', async () => {
   assert.match(text, /43/)
 })
 
+test('a zero with an unchecked frame is not shown as a clean page', async () => {
+  const zero = ZERO
+  const card = scanCard({ url: 'https://a.test/', summary: zero, issues: [], issuesTotal: 0, skippedFrames: ['the frame from https://b.test was not checked <b>'] })
+  const text = await renderCard({ structuredContent: card })
+  assert.match(text, /Not fully checked.*the frame from https:\/\/b\.test was not checked <b>/s)
+  assert.doesNotMatch(text, /issues found/)
+  assert.equal('skippedFrames' in scanCard({ url: 'https://a.test/', summary: zero, issues: [], issuesTotal: 0, skippedFrames: [] }), false)
+})
+
 test('an unfiltered zero is shown as clean, at the scanned level', async () => {
   assert.match(await renderCard({ structuredContent: scanCard({ url: 'https://uw.test/', summary: ZERO, issues: [], issuesTotal: 0 }), content: [] }), /No AA issues found/)
 })

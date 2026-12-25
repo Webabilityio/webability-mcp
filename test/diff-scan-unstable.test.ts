@@ -162,9 +162,10 @@ test('hosted diff_scan: the second pair shares the call budget and an unfinished
 }, 45_000)
 
 test('hosted diff_scan: a second pair that cannot fit does not start, and the reply comes early', async () => {
-  // Each load takes 12s plus the scan, so the first pair takes over half the budget.
-  const BUDGET_MS = 22_000
-  const { text, elapsed, thirdLoadAt } = await hostedDiff(BUDGET_MS, 12_000, 99)
+  // Each load takes over half the budget, so a second pair never fits. The rest
+  // is for the scan itself: 10s was too little on a busy CI runner.
+  const BUDGET_MS = 36_000
+  const { text, elapsed, thirdLoadAt } = await hostedDiff(BUDGET_MS, 19_000, 99)
   assert.equal(thirdLoadAt, 0, 'no third load')
   assert.ok(elapsed < BUDGET_MS, `returned after ${elapsed}ms`)
   assert.match(text, /^UNCONFIRMED: 1 possible new/)

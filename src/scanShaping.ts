@@ -338,3 +338,15 @@ export function scanHeadline(o: {
   }
   return text
 }
+
+/** The embedded frames the scan could not check, one sentence each, from the engine's warnings. */
+export function skippedFrames(warnings: readonly string[] | undefined): string[] {
+  return (warnings ?? []).flatMap((w) => /^axe:frames?-skipped: (.+)$/s.exec(w)?.[1] ?? [])
+}
+
+/** Goes beside the counts: a page with an unchecked frame is not a clean page. */
+export function skippedFramesNote(skipped: readonly string[], where = ''): string {
+  if (skipped.length === 0) return ''
+  const more = skipped.length > 3 ? `; and ${skipped.length - 3} more` : ''
+  return ` NOT FULLY CHECKED${where}: ${skipped.slice(0, 3).join('; ')}${more}. Problems inside may be missing here. Scan again, or scan the frame's own URL.`
+}

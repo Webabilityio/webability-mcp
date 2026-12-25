@@ -176,6 +176,7 @@ export const SCAN_CARD_SCHEMA: ObjectSchema = {
         },
         reportUrl: { type: 'string' },
         suppressed: SUPPRESSED_SCHEMA,
+        skippedFrames: { type: 'array', items: { type: 'string' } },
       },
       required: ['kind', 'at', 'url', 'level', 'summary', 'issuesTotal', 'topIssues', 'reportUrl'],
     },
@@ -283,6 +284,10 @@ export const DIFF_SCAN_SCHEMA: ObjectSchema = {
             current: WIDGET_VIEW_SCHEMA,
           },
         },
+        skippedFrames: {
+          type: 'object',
+          properties: { baseline: { type: 'array', items: { type: 'string' } }, current: { type: 'array', items: { type: 'string' } } },
+        },
         summary: {
           type: 'object',
           properties: {
@@ -337,6 +342,7 @@ export const FLOW_SCAN_SCHEMA: ObjectSchema = {
         topIssues: { type: 'array', items: { type: 'object' } },
         reportUrl: { type: 'string' },
         suppressed: SUPPRESSED_SCHEMA,
+        skippedFrames: { type: 'array', items: { type: 'string' } },
       },
       required: ['kind', 'at', 'url', 'level', 'summary', 'issuesTotal', 'topIssues', 'reportUrl'],
     },
@@ -359,6 +365,7 @@ export const FLOW_SCAN_SCHEMA: ObjectSchema = {
               finalUrl: { type: 'string' },
               reason: { type: 'string' },
               issueCount: { type: 'number' },
+              skippedFrames: { type: 'array', items: { type: 'string' } },
             },
             required: ['requested', 'status'],
           },

@@ -8,6 +8,22 @@ Publishing needs `repository.url` to match the publishing repo), not from the
 private monorepo — so a release here is: bump `package.json` + `server.json` in
 this tree, mirror, then publish. See `docs/releases/2026-11-30-tool-output-contract.md`.
 
+## [1.15.0] — 2026-12-25
+
+### Added
+
+- **`skippedFrames`** on `scan_page`, `flow_scan` (per page), `diff_scan` (per
+  side), `check_aria` and browser `scan_html`: the embedded frames axe could not
+  check, with a line beside the counts. Before, such a page read as clean. The
+  scan card shows it too, and no longer says "No issues found" for such a page.
+- In-process `scan_html` says that content inside an `<iframe>` was not checked.
+
+### Fixed
+
+- `recheck` no longer calls a finding inside a frame `intermittent` when the
+  second load could not check that frame, and `diff_scan` answers `unconfirmed`
+  when only its second pair of loads skipped a frame.
+
 ## [1.14.1] — 2026-12-24
 
 ### Fixed

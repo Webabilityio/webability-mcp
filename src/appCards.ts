@@ -90,6 +90,8 @@ export type ScanCard = {
   reportUrl: string
   /** Issues the repo's own file hides; they are not in the counts above. */
   suppressed?: SuppressedReport
+  /** Embedded frames axe could not check: with any, a zero is not a clean page. */
+  skippedFrames?: string[]
 }
 
 export type VerifyCard = {
@@ -112,7 +114,7 @@ export type VerifyCard = {
 
 const clip = (s: unknown, n: number) => (typeof s === 'string' ? (s.length > n ? s.slice(0, n - 1) + '…' : s) : undefined)
 
-export function scanCard(p: { url: string; summary: Summary; issues: readonly Finding[]; issuesTotal: number; framework?: string; level?: 'A' | 'AA' | 'AAA'; filters?: string; pageSummary?: Summary; suppressed?: SuppressedReport; at?: string }): ScanCard {
+export function scanCard(p: { url: string; summary: Summary; issues: readonly Finding[]; issuesTotal: number; framework?: string; level?: 'A' | 'AA' | 'AAA'; filters?: string; pageSummary?: Summary; suppressed?: SuppressedReport; skippedFrames?: string[]; at?: string }): ScanCard {
   return {
     kind: 'scan',
     ...(p.at ? { at: p.at } : {}),
@@ -136,6 +138,7 @@ export function scanCard(p: { url: string; summary: Summary; issues: readonly Fi
     }),
     reportUrl: `${REPORT_PAGE}?url=${encodeURIComponent(p.url)}`,
     ...(p.suppressed ? { suppressed: p.suppressed } : {}),
+    ...(p.skippedFrames?.length ? { skippedFrames: p.skippedFrames } : {}),
   }
 }
 
@@ -223,15 +226,17 @@ button:focus-visible,a:focus-visible{outline:3px solid var(--brand);outline-offs
 
   function scan(d){
     var s = d.summary || {}, total = s.total || 0;
-    var lvl = esc(d.level || 'AA');
+    var lvl = esc(d.level || 'AA'), skipped = d.skippedFrames || [];
     var pill = total ? '<span class="pill bad">' + n(total) + (d.filters ? ' match' : ' to fix') + '</span>'
       : d.filters ? '<span class="pill warn">No matches</span>'
+      : skipped.length ? '<span class="pill warn">Not fully checked</span>'
       : '<span class="pill good">No ' + lvl + ' issues found</span>';
     var h = head('Accessibility scan') +
       '<div class="top"><div><div class="sub">' + esc(short(d.url)) + '</div><div class="big">' + n(total) + (total === 1 ? ' issue' : ' issues') + '</div>' +
       '<div class="sub">WCAG ' + lvl + (d.framework ? ' · ' + esc(d.framework) : '') + '</div>' +
       (d.filters ? '<div class="sub">Filtered: ' + esc(d.filters) + ' · ' + n(d.pageTotal) + ' issues on the whole page</div>' : '') + '</div>' + pill + '</div>' +
       '<div class="grid">' + ['critical','serious','moderate','minor'].map(function(k){ return '<div><div class="k">' + cap(k) + '</div><div class="v">' + n(s[k]) + '</div></div>'; }).join('') + '</div>';
+    if (skipped.length) h += '<div class="sub"><strong>Not fully checked:</strong> ' + skipped.slice(0, 3).map(esc).join('; ') + (skipped.length > 3 ? '; and ' + n(skipped.length - 3) + ' more' : '') + '. Problems inside may be missing here.</div>';
     var rows = (d.topIssues || []);
     if (rows.length) {
       h += '<table><caption>Top issues</caption><thead><tr><th scope="col">Issue</th><th scope="col">WCAG</th><th scope="col">Impact</th><th scope="col">Element</th></tr></thead><tbody>' +

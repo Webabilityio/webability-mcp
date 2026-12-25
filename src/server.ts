@@ -37,7 +37,7 @@ import { IMPACT_RANK, INLINE_BUDGET, OFFSET_PROPERTY, OUTPUT_CONTROL_PROPERTIES,
 import { markCmsRendered, readElementFacts, remediatedFindings, withGates, type ElementFacts, type FixGates } from './fixGates.js'
 import { findSuppression, loadSuppressions, suppressedNote, suppressedReport, type Suppression, type Suppressions } from './suppressions.js'
 import { collectSourcePointers, findSourceCandidates, installJsxDevSourceHook, type SourcePointer } from './sourcePointers.js'
-import { collapseRepeats, countFindings, dropObsoleteParsing, findingKey, mergeSameElement, recountSummary, takeFinding, scanHeadline, truncationNote, widgetViewNote } from './scanShaping.js'
+import { collapseRepeats, countFindings, dropObsoleteParsing, findingKey, mergeSameElement, recountSummary, takeFinding, scanHeadline, skippedFrames, skippedFramesNote, truncationNote, widgetViewNote } from './scanShaping.js'
 import { SCAN_HTML_DEADLINE_MS, ScanHtmlBusyError, ScanHtmlLimitError, assertScanHtmlWithinCaps, fastScanHtml, scanHtmlQueue } from './fastScan.js'
 import { openSession } from './browser.js'
 import { assertSafeUrl, normalizeUrlArg } from './publicUrl.js'
@@ -516,7 +516,8 @@ type ElementReading = Awaited<ReturnType<typeof readElementFacts>>
 /** A second load may only judge the first when it saw the same page, whole. */
 function sameWholePage(first: Awaited<ReturnType<typeof scanPageOnEngine>>, again: Awaited<ReturnType<typeof scanPageOnEngine>>): boolean {
   const r = again.result
-  return !r.blocked && r.stats.errors.length === 0 && !r.internal_bugs.some((b) => b.kind === 'engine-failed') && !again.setup?.some((s) => !s.ok) && again.finalUrl === first.finalUrl
+  return !r.blocked && r.stats.errors.length === 0 && !r.internal_bugs.some((b) => b.kind === 'engine-failed') && !again.setup?.some((s) => !s.ok) && again.finalUrl === first.finalUrl &&
+    skippedFrames(r.stats.deterministic.engineWarnings).length === 0
 }
 
 export interface Recheck {
@@ -1859,6 +1860,7 @@ const dispatchTool = async (request: CallToolRequest, opts: ServerOptions = {}):
       const typeStratified = typesRescued
 
       const collapsedGroups = collapsedIssues.collapsedGroups
+      const unchecked = skippedFrames(result.stats.deterministic.engineWarnings)
       const payload = {
         url,
         summary: shownSummary,
@@ -1876,6 +1878,7 @@ const dispatchTool = async (request: CallToolRequest, opts: ServerOptions = {}):
         // Which DOM was measured: the site's own markup (our widget blocked)
         // or the visitor's patched view. Unknown is stated, never guessed.
         widget: result.widget,
+        ...(unchecked.length ? { skippedFrames: unchecked } : {}),
         issues: capIssues,
         ...(suppressed ? { suppressed } : {}),
         issuesReturned: capIssues.length,
@@ -1902,12 +1905,13 @@ const dispatchTool = async (request: CallToolRequest, opts: ServerOptions = {}):
         setupLine +
         scanHeadline({ url, shown: shownSummary, ...(filtered ? { page: mergedSummary, filters: controlsList(controls) } : {}), issueEntries, collapsedGroups }) +
         suppressedNote(suppressed) +
+        skippedFramesNote(unchecked) +
         widgetViewNote(result.widget) +
         (recheck?.note ?? '') +
         note
 
       const response: ToolResponse = {
-        structuredContent: scanCard({ url, summary: shownSummary, issues: sortedIssues, issuesTotal, framework: payload.framework, level: scanLevel(controls), ...(filtered ? { filters: controlsList(controls), pageSummary: mergedSummary } : {}), ...(suppressed ? { suppressed } : {}), at: new Date().toISOString() }),
+        structuredContent: scanCard({ url, summary: shownSummary, issues: sortedIssues, issuesTotal, framework: payload.framework, level: scanLevel(controls), ...(filtered ? { filters: controlsList(controls), pageSummary: mergedSummary } : {}), ...(suppressed ? { suppressed } : {}), skippedFrames: unchecked, at: new Date().toISOString() }),
         content: [
           { type: 'text', text: summary },
           renderFindings(
@@ -2216,7 +2220,7 @@ const dispatchTool = async (request: CallToolRequest, opts: ServerOptions = {}):
     type Projected = ReturnType<typeof enrichIssue> & { id: string; impact?: string }
     /** Which DOM a side measured. Absent on archives written before the field existed. */
     type SideWidget = { view: 'source' | 'applied' | 'unknown'; mode: 'blocked' | 'applied' | 'none'; blocked: number; visitorVerified: boolean } | undefined
-    const live = async (target: string, signal?: AbortSignal, sideLabel = 'page'): Promise<{ issues: Projected[]; blocked?: unknown; widget?: SideWidget }> => {
+    const live = async (target: string, signal?: AbortSignal, sideLabel = 'page'): Promise<{ issues: Projected[]; blocked?: unknown; widget?: SideWidget; skippedFrames?: string[] }> => {
       // Cookies without an explicit domain are scoped to the URL they were
       // resolved against, so resolve them per side: an authenticated
       // staging-versus-production comparison must not send production's
@@ -2243,9 +2247,9 @@ const dispatchTool = async (request: CallToolRequest, opts: ServerOptions = {}):
       if (setup?.length) diffSetup.push({ side: sideLabel, outcomes: setup, cookies: 'error' in sideCookies ? 0 : sideCookies.cookies.length })
       if (result.blocked) return { issues: [], blocked: result.blocked, widget: result.widget }
       const project = (i: any): Projected => enrichIssue({ id: i.id, impact: i.impact, wcag: i.wcag, type: i.type, message: i.message, selector: i.selector, html: i.html?.slice(0, 400), fix: i.fix, ...(pointers[i.selector] ? { source: pointers[i.selector] } : {}) })
-      return { issues: mergeSameElement(result.issues.map(project)), widget: result.widget }
+      return { issues: mergeSameElement(result.issues.map(project)), widget: result.widget, skippedFrames: skippedFrames(result.stats.deterministic.engineWarnings) }
     }
-    const stored = (id: string): { issues: Projected[]; widget?: SideWidget } => {
+    const stored = (id: string): { issues: Projected[]; widget?: SideWidget; skippedFrames?: string[] } => {
       const rec = readScanResult(id) as any
       if (!rec) throw new Error(`no stored scan with id "${id}" (pruned, or never logged — see scan_history)`)
       const blocks: any[] = rec?.response?.content ?? []
@@ -2258,7 +2262,7 @@ const dispatchTool = async (request: CallToolRequest, opts: ServerOptions = {}):
       // Merge here too: archives written before same-element merging still
       // hold both engine findings, and diffing them against a merged live
       // scan would report the folded one as fixed.
-      return { issues: mergeSameElement(payload.issues.map(project)), widget: payload.widget as SideWidget }
+      return { issues: mergeSameElement(payload.issues.map(project)), widget: payload.widget as SideWidget, skippedFrames: payload.skippedFrames }
     }
 
     if (opts.remote && hostedDiffRunning) {
@@ -2323,6 +2327,9 @@ const dispatchTool = async (request: CallToolRequest, opts: ServerOptions = {}):
           const again = opts.remote
             ? await withDeadline(scanBoth, scanBudgetLeft(opts.scanPageDeadlineMs ?? HOSTED_CALL_DEADLINE_MS), 'diff_scan')
             : await scanBoth()
+          // A frame only the second pair could not check hides findings the first pair saw.
+          const lost = (first?: string[], later?: string[]) => (later ?? []).some((f) => !(first ?? []).includes(f))
+          if (lost(baseline.skippedFrames, again.baseline.skippedFrames) || lost(current.skippedFrames, again.current.skippedFrames)) throw new Error('the second pair skipped a frame')
           // Compare counts, not keys: two equivalent elements share one key, so
           // a change from one to two shows only in the second pair's multiset diff.
           const second = diff(filterIssues(again.baseline.issues as any[], diffControls), filterIssues(again.current.issues as any[], diffControls))
@@ -2354,11 +2361,14 @@ const dispatchTool = async (request: CallToolRequest, opts: ServerOptions = {}):
         if (b === 'unknown') return ' Neither side could establish which DOM it measured, so fixed[]/new[] may mix the site\'s markup with our widget\'s patches.'
         return ''
       })()
+      // A frame one side could not check makes its findings look fixed, or new.
+      const baseSkipped = baseline.skippedFrames ?? [], nowSkipped = current.skippedFrames ?? []
       const payload = {
         baseline: baselineId ?? baselineUrl,
         current: currentId ?? url,
         // Which DOM each side measured (absent on archives written before the field).
         widget: { baseline: baseline.widget, current: current.widget },
+        ...(baseSkipped.length || nowSkipped.length ? { skippedFrames: { baseline: baseSkipped, current: nowSkipped } } : {}),
         summary: { baseline: baseline.issues.length, current: current.issues.length, fixed: issues.gone.length, new: issues.added.length, remaining: issues.kept.length },
         fixed: issues.gone.slice(0, CAP),
         new: issues.added.slice(0, CAP),
@@ -2368,7 +2378,7 @@ const dispatchTool = async (request: CallToolRequest, opts: ServerOptions = {}):
         truncated: [issues.gone, issues.added, issues.kept, unstable].some((l) => l.length > CAP),
       }
       const verdict = unconfirmed
-        ? `UNCONFIRMED: ${issues.added.length} possible new and ${issues.gone.length} possible fixed, ${issues.kept.length} remaining (${baseline.issues.length} → ${current.issues.length}). No second scan finished, so these differences may be page noise. Run diff_scan again before acting on them.`
+        ? `UNCONFIRMED: ${issues.added.length} possible new and ${issues.gone.length} possible fixed, ${issues.kept.length} remaining (${baseline.issues.length} → ${current.issues.length}). No full second scan finished, so these differences may be page noise. Run diff_scan again before acting on them.`
         : issues.added.length === 0
         ? `No regressions: ${issues.gone.length} fixed, 0 new, ${issues.kept.length} remaining (${baseline.issues.length} → ${current.issues.length}).`
         : `REGRESSIONS: ${issues.added.length} new issue(s) not in the baseline — see new[]. Also ${issues.gone.length} fixed, ${issues.kept.length} remaining (${baseline.issues.length} → ${current.issues.length}).`
@@ -2395,7 +2405,7 @@ const dispatchTool = async (request: CallToolRequest, opts: ServerOptions = {}):
         // advertised by tools/list is derived from this object (toolOutputs.ts).
         structuredContent: payload,
         content: [
-          { type: 'text', text: (diffSetupLine ? diffSetupLine + '\n' : '') + verdict + viewWarning + loadNote + idNote + (isFiltered(diffControls) ? describeControls(diffControls) : '') + (payload.truncated ? ` Lists capped at ${CAP} (severity-sorted).` : '') },
+          { type: 'text', text: (diffSetupLine ? diffSetupLine + '\n' : '') + verdict + skippedFramesNote(baseSkipped, ' (baseline)') + skippedFramesNote(nowSkipped, ' (current)') + viewWarning + loadNote + idNote + (isFiltered(diffControls) ? describeControls(diffControls) : '') + (payload.truncated ? ` Lists capped at ${CAP} (severity-sorted).` : '') },
           renderFindings(diffControls, payload, [{ title: 'New (regressions)', items: payload.new }, { title: 'Unstable (one load only)', items: payload.unstable }, { title: 'Fixed', items: payload.fixed }, { title: 'Remaining', items: payload.remaining }]),
         ],
       }
@@ -2580,6 +2590,7 @@ const dispatchTool = async (request: CallToolRequest, opts: ServerOptions = {}):
       status: 'scanned' | 'nav_failed' | 'scan_failed' | 'redirected_duplicate' | 'duplicate_request' | 'skipped_cap' | 'blocked' | 'auth_redirect'
       finalUrl?: string
       reason?: string
+      skippedFrames?: string[]
       /** Every finding on the page; `hidden` are the ids the repo's file suppresses. */
       issues?: any[]
       hidden?: Set<string>
@@ -2718,7 +2729,7 @@ const dispatchTool = async (request: CallToolRequest, opts: ServerOptions = {}):
               for (const i of r.issues) flowEngines.set(i.id, i.source)
               for (const j of r.judged ?? []) flowJudged.add(j.id)
               const withSource = (list: typeof r.issues) => list.map((i) => (pointers[i.selector] ? { ...i, source: pointers[i.selector] } : i))
-              outcomes.push({ requested: target, status: 'scanned', finalUrl, issues: withSource(r.issues), hidden: drop })
+              outcomes.push({ requested: target, status: 'scanned', finalUrl, issues: withSource(r.issues), hidden: drop, skippedFrames: skippedFrames(r.engineWarnings) })
               scannedCount++
             }
           } catch (err) {
@@ -2800,7 +2811,7 @@ const dispatchTool = async (request: CallToolRequest, opts: ServerOptions = {}):
           ...(o.finalUrl ? { finalUrl: o.finalUrl } : {}),
           ...(o.reason ? { reason: o.reason } : {}),
           ...(o.status === 'scanned'
-            ? { issueCount: mergeSameElement(shown(o).map(projectIssue)).length }
+            ? { issueCount: mergeSameElement(shown(o).map(projectIssue)).length, ...(o.skippedFrames?.length ? { skippedFrames: o.skippedFrames } : {}) }
             : {}),
         })),
         summary: {
@@ -2879,6 +2890,7 @@ const dispatchTool = async (request: CallToolRequest, opts: ServerOptions = {}):
               (isFiltered(flowControls)
                 ? `Whole flow, before filters: ${allUnique.length} unique issue(s), that is the total to report (\`summary\` counts the filtered set, \`pageSummary\` the whole flow).\n`
                 : '') +
+              scannedPages.map((o) => skippedFramesNote(o.skippedFrames ?? [], ` (${o.finalUrl})`).trim()).filter(Boolean).map((line) => line + '\n').join('') +
               `\n` +
               flowNote +
               (showReadable ? readableList : '') +
@@ -3242,7 +3254,8 @@ const dispatchTool = async (request: CallToolRequest, opts: ServerOptions = {}):
           `Found ${shown.total} issue(s)${htmlFiltered ? ` matching the filters (${controlsList(htmlControls)})` : ''} in the HTML ${r.fragment ? 'fragment' : 'document'} in ${r.durationMs}ms (in-process: WebAbility detectors + axe-core, no browser): ` +
           `${shown.critical} critical, ${shown.serious} serious, ${shown.moderate} moderate, ${shown.minor} minor.` +
           (htmlFiltered ? ` Whole snippet, before filters: ${r.summary.total} issue(s) (\`pageSummary\`).` : '') +
-          (r.skippedVisual ? ` ${r.skippedVisual} visual-tier finding(s) (contrast / target size / focus) were NOT evaluated — jsdom has no layout; use engine:"browser" or scan_page for those.` : ' Visual-tier rules (contrast / target size / focus) are not evaluated in-process.')
+          (r.skippedVisual ? ` ${r.skippedVisual} visual-tier finding(s) (contrast / target size / focus) were NOT evaluated — jsdom has no layout; use engine:"browser" or scan_page for those.` : ' Visual-tier rules (contrast / target size / focus) are not evaluated in-process.') +
+          (/<iframe[\s>]/i.test(html) ? ' Content inside embedded frames was NOT checked: use scan_page on the page, or on the frame\'s own URL.' : '')
         return {
           content: [
             { type: 'text', text },
@@ -3286,17 +3299,19 @@ const dispatchTool = async (request: CallToolRequest, opts: ServerOptions = {}):
         contextOptions: { viewport: { width, height } },
         setupContext: (context) => (opts.remote ? installSsrfRoute(context, tunnel) : undefined),
       })
+      const warnings: string[] = []
       let result: Awaited<ReturnType<typeof import('@webability/core').runAxe>>
       try {
         await session.page.setContent(html, { waitUntil: 'domcontentloaded' })
         const { runAxe } = await import('@webability/core')
         // level:"AAA" must run the axe AAA rules in the browser engine too, as the in-process path does.
         const axeTags = htmlControls.level === 'AAA' && !tags.includes('wcag2aaa') ? [...tags, 'wcag2aaa'] : tags
-        result = await runAxe(session.page, axeTags)
+        result = await runAxe(session.page, axeTags, warnings)
       } finally {
         await session.close()
       }
 
+      const unchecked = skippedFrames(warnings)
       const violations = result.violations.filter((v) => filterIssues([{ type: v.id, impact: v.impact ?? undefined, wcag: v.tags.filter((t) => /^wcag\d{3,4}$/.test(t)).map((t) => t.replace(/^wcag(\d)(\d)(\d+)$/, '$1.$2.$3')).join(',') }], htmlControls).length > 0).map((v) => ({
         id: v.id,
         impact: v.impact,
@@ -3316,8 +3331,8 @@ const dispatchTool = async (request: CallToolRequest, opts: ServerOptions = {}):
 
       return {
         content: [
-          { type: 'text', text: `${violations.length} violation${violations.length === 1 ? '' : 's'} found in HTML snippet (browser engine, axe-core only; tags: ${tags.join(', ')})${isFiltered(htmlControls) ? describeControls(htmlControls) : ''}.` },
-          { type: 'text', text: '```json\n' + JSON.stringify({ violations, passes: result.passes.length }, null, 2) + '\n```' },
+          { type: 'text', text: `${violations.length} violation${violations.length === 1 ? '' : 's'} found in HTML snippet (browser engine, axe-core only; tags: ${tags.join(', ')})${isFiltered(htmlControls) ? describeControls(htmlControls) : ''}.${skippedFramesNote(unchecked)}` },
+          { type: 'text', text: '```json\n' + JSON.stringify({ violations, passes: result.passes.length, ...(unchecked.length ? { skippedFrames: unchecked } : {}) }, null, 2) + '\n```' },
         ],
       }
     } catch (err) {
@@ -3568,6 +3583,7 @@ const dispatchTool = async (request: CallToolRequest, opts: ServerOptions = {}):
       // input-button-name, …) — all squarely ARIA/name-role-value concerns.
       // axe runs on the whole document; `selector` then keeps the nodes inside
       // that element, so ARIA references that point outside it still resolve.
+      const warnings: string[] = []
       const check = async (page: any, status?: number) => {
         if (url && typeof status === 'number' && status >= 400) throw new ToolRefusal(`check_aria failed: ${url} answered HTTP ${status} — nothing was checked. This is NOT a clean result.`)
         // A client-rendered page is an empty shell at domcontentloaded; wait
@@ -3575,7 +3591,7 @@ const dispatchTool = async (request: CallToolRequest, opts: ServerOptions = {}):
         if (url) await page.waitForLoadState('load', { timeout: 8000 }).catch(() => {})
         if (selector) await assertSelectorMatches(page, selector, where)
         const { runAxe } = await import('@webability/core')
-        const r = await runAxe(page, ['cat.aria', 'cat.name-role-value'])
+        const r = await runAxe(page, ['cat.aria', 'cat.name-role-value'], warnings)
         if (!selector) return r
         return { ...r, violations: await scopeAxeRules(page, r.violations as any[], selector) }
       }
@@ -3618,6 +3634,8 @@ const dispatchTool = async (request: CallToolRequest, opts: ServerOptions = {}):
       })
 
       const violations = result.violations.map(projectAxe(nodeLimit))
+      const unchecked = skippedFrames(warnings)
+      const skipped = unchecked.length ? { skippedFrames: unchecked } : {}
       // axe incomplete results (dangling ARIA references etc.) are not
       // reported: the scanner judges or drops what axe could not decide.
       const truncatedRules = violations.filter((r) => r.truncated).length
@@ -3631,8 +3649,8 @@ const dispatchTool = async (request: CallToolRequest, opts: ServerOptions = {}):
 
       const response = {
         content: [
-          { type: 'text', text: summaryLine + truncationNote },
-          { type: 'text', text: '```json\n' + JSON.stringify({ violations }, null, 2) + '\n```' },
+          { type: 'text', text: summaryLine + skippedFramesNote(unchecked) + truncationNote },
+          { type: 'text', text: '```json\n' + JSON.stringify({ violations, ...skipped }, null, 2) + '\n```' },
         ],
       }
       // Archive the FULL untruncated set so scan_history(id) recovers nodes
@@ -3642,7 +3660,7 @@ const dispatchTool = async (request: CallToolRequest, opts: ServerOptions = {}):
         fullScanResultByResponse.set(response, {
           content: [
             response.content[0]!,
-            { type: 'text', text: '```json\n' + JSON.stringify({ violations: fullViolations }, null, 2) + '\n```' },
+            { type: 'text', text: '```json\n' + JSON.stringify({ violations: fullViolations, ...skipped }, null, 2) + '\n```' },
           ],
         })
       }
