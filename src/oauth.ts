@@ -635,7 +635,13 @@ export async function handleOAuth(req: IncomingMessage, res: ServerResponse, url
       return true
     }
     try {
-      const apiRes = await fetch(`${API_URL}/cli/device-code`, { method: 'POST', headers: { 'Content-Type': 'application/json' } })
+      const apiRes = await fetch(`${API_URL}/cli/device-code`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        // hosted: the platform then refuses the token without the approval proof
+        // (DEV-2445) and names this client on its consent page.
+        body: JSON.stringify({ hosted: true, client: checked.params.client_label }),
+      })
       if (!apiRes.ok) throw new Error(`device-code returned ${apiRes.status}`)
       const { deviceCode, userCode, verificationUrl } = await readDeviceCode(apiRes)
       if (!deviceCode || !verificationUrl) throw new Error('device-code response incomplete')
@@ -687,13 +693,18 @@ export async function handleOAuth(req: IncomingMessage, res: ServerResponse, url
       messagePage(res, 429, 'Too many sign-in attempts', `Too many sign-in attempts from this network. Try again in ${Math.ceil(budget.retryAfterS / 60)} min.`)
       return true
     }
+    // The cookie proves this browser started the sign-in; `approval` proves it is
+    // also the one that clicked Allow. The platform puts it in the return address
+    // and wants it back, so a starter who sent the link to someone else gets
+    // nothing (DEV-2445).
+    const approvalProof = url.searchParams.get('approval') || undefined
     let deviceToken: TokenPayload = {}
     let deviceTokenOk = false
     try {
       const apiRes = await fetch(`${API_URL}/cli/device-token`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ deviceCode: session.deviceCode }),
+        body: JSON.stringify({ deviceCode: session.deviceCode, approvalProof }),
       })
       // A rate limit or outage says nothing about approval: keep the session
       // so a reload of the 503 page below completes it.

@@ -9,6 +9,11 @@
  * non-secret handle, and the limiter on complete is charged only after the
  * session and the cookie both check out.
  *
+ * The cookie alone was half of it: whoever starts a sign-in holds that cookie,
+ * so they could send the consent link to someone else and collect once that
+ * person clicked Allow (DEV-2445). The platform now wants the one-time proof it
+ * put in the approving browser's return address.
+ *
  * Offline: real src/http.ts against a mock platform API.
  */
 import { after, test } from 'node:test'
@@ -26,6 +31,9 @@ const SIGNING_SECRET = 'cookie-binding-test-secret-0123456789abcdef'
 
 let approved = false
 let deviceCodes = 0
+/** The proof the platform put in the approving browser's return address; '' = a platform that does not ask for one yet. */
+let approvalProof = ''
+let deviceCodeRequest: unknown
 const children: ChildProcess[] = []
 
 // --- the mock platform API --------------------------------------------------
@@ -47,6 +55,7 @@ function mockPlatform(): Server {
       res.setHeader('Content-Type', 'application/json')
       if (req.url === '/cli/device-code') {
         deviceCodes += 1
+        deviceCodeRequest = raw ? JSON.parse(raw) : null
         res.end(JSON.stringify({ deviceCode: `dc-${deviceCodes}`, userCode: 'ABCD-1234', verificationUrl: 'https://app.webability.io/cli/verify?code=ABCD-1234' }))
         return
       }
@@ -56,7 +65,13 @@ function mockPlatform(): Server {
           res.end(JSON.stringify({ error: 'authorization_pending' }))
           return
         }
-        const deviceCode = stringField(raw ? JSON.parse(raw) : {}, 'deviceCode')
+        const body = raw ? JSON.parse(raw) : {}
+        if (approvalProof && body.approvalProof !== approvalProof) {
+          res.statusCode = 403
+          res.end(JSON.stringify({ error: 'approval_proof_required' }))
+          return
+        }
+        const deviceCode = stringField(body, 'deviceCode')
         res.end(JSON.stringify({ token: `user-token-${deviceCode}`, refreshToken: `refresh-${deviceCode}` }))
         return
       }
@@ -253,6 +268,38 @@ test('the completed session is dropped from the cookie, the other tab keeps its 
   const after = res.headers.getSetCookie().join('; ')
   assert.ok(!after.includes(first.pair), `spent entry still present: ${after}`)
   assert.ok(after.includes(second.pair), `other tab was evicted: ${after}`)
+})
+
+test('approved in another browser: the one that started it gets no code (DEV-2445)', async () => {
+  const session = await startSession(await register())
+  approved = true
+  approvalProof = 'a'.repeat(64)
+  try {
+    // The starter has the right cookie, but the proof went to the browser that clicked Allow.
+    for (const suffix of ['', '&approval=', `&approval=${'b'.repeat(64)}`]) {
+      const stolen = await complete(session.sid + suffix, cookieHeader(session.pairs))
+      assert.equal(stolen.headers.get('location'), null, `no code leaves for "${suffix}"`)
+      assert.match(await stolen.text(), /Not connected yet/)
+    }
+    // The approving browser has the proof but not the cookie.
+    const approver = await complete(`${session.sid}&approval=${approvalProof}`)
+    assert.equal(approver.status, 400)
+    assert.equal(approver.headers.get('location'), null)
+
+    // One browser that did both still finishes: the refusals kept its session.
+    const done = await complete(`${session.sid}&approval=${approvalProof}`, cookieHeader(session.pairs))
+    assert.equal(done.status, 302)
+    const location = done.headers.get('location') ?? ''
+    assert.ok(new URL(location).searchParams.get('code'), location)
+    assert.ok(!location.includes(approvalProof), 'the proof is not passed on to the client')
+  } finally {
+    approvalProof = ''
+  }
+})
+
+test('the platform is told the sign-in is hosted and which app asked', async () => {
+  await startSession(await register())
+  assert.deepEqual(deviceCodeRequest, { hosted: true, client: 'Cookie Test (claude.ai)' })
 })
 
 test('an unapproved sign-in reports pending and keeps the session', async () => {
