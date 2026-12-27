@@ -189,7 +189,7 @@ async function scan(job: ScanWorkerJob): Promise<ScanWorkerResult> {
   }
   const issues = project(result.issues ?? [])
   const count = (lvl: string) => issues.filter((i) => i.impact === lvl).length
-  const warnings = (result.engineWarnings ?? []).filter((w) => !w.startsWith('focus:'))
+  const warnings = (result.engineWarnings ?? []).filter((w) => !/^(focus|layout):/.test(w))
   return {
     engine: 'in-process',
     issues,

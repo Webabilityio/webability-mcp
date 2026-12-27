@@ -19,9 +19,9 @@ import { fileURLToPath } from 'node:url'
 
 /** sha256 of each file as it exists in the relay's source tree (tunnel-relay/src). */
 const PINNED: Record<string, string> = {
-  'client.ts': '3d1b38a99da9b4402aaccbf16099ae030165751e3253a9866667d7b9c93d7fac',
-  'localFetch.ts': 'f7f8813793d8a6b9ad23f607ef4c20216c5e6b21bf6b6fae53e23bb26d16a3a6',
-  'requestGuard.ts': '11215cd56d50e630a2d37509dd28841a01e7f0c6fe8bc26482cb872c339ffe95',
+  'client.ts': 'f99cf0c46f0efb38c73cf9f77ddb235e4684262c27e159db96066bda354461eb',
+  'localFetch.ts': '7e68ab275206829ca1698c41ba7e68e9dccba4371349c4aaf6d9c877393532f3',
+  'requestGuard.ts': '3de48156b41e623ae469a3419fa1cded85233c260074c9e198a0904fbbaf54d3',
 }
 
 for (const [name, expected] of Object.entries(PINNED)) {

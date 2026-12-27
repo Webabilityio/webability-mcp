@@ -39,7 +39,7 @@ import { IMPACT_RANK, INLINE_BUDGET, OFFSET_PROPERTY, OUTPUT_CONTROL_PROPERTIES,
 import { markCmsRendered, readElementFacts, remediatedFindings, withGates, type ElementFacts, type FixGates } from './fixGates.js'
 import { findSuppression, loadSuppressions, suppressedNote, suppressedReport, type Suppression, type Suppressions } from './suppressions.js'
 import { collectSourcePointers, findSourceCandidates, installJsxDevSourceHook, type SourcePointer } from './sourcePointers.js'
-import { collapseRepeats, countFindings, dropObsoleteParsing, findingKey, mergeSameElement, recountSummary, takeFinding, scanHeadline, skippedFrames, skippedFramesNote, truncationNote, widgetViewNote, judgeUnsettledNote } from './scanShaping.js'
+import { collapseRepeats, countFindings, dropObsoleteParsing, findingKey, mergeSameElement, recountSummary, takeFinding, scanHeadline, skippedFrames, skippedFramesNote, truncationNote, widgetViewNote, judgeUnsettledNote, rootMissNote, coverageGaps, coverageGapsNote } from './scanShaping.js'
 import { SCAN_HTML_DEADLINE_MS, ScanHtmlBusyError, ScanHtmlLimitError, assertScanHtmlWithinCaps, fastScanHtml, scanHtmlQueue } from './fastScan.js'
 import { withBrowserDeadline, openSession } from './browser.js'
 import { assertSafeUrl, normalizeUrlArg } from './publicUrl.js'
@@ -326,7 +326,12 @@ function VIEWPORT_FOR_TUNNEL(preset: unknown): { width: number; height: number }
   return { width: 1280, height: 800 }
 }
 
+/** A narrow desktop window never matches (pointer: coarse) or (hover: none), so a phone page needs touch too. */
+const touchFor = (preset: unknown): { hasTouch?: true } => (preset === 'mobile' ? { hasTouch: true } : {})
+
 interface TunnelPageOptions {
+  /** The caller's viewport preset is a phone (see touchFor). */
+  hasTouch?: true
   signal?: AbortSignal
   /** verify_fix page setup: cookies go on the context before the navigation. */
   cookies?: SetupCookie[]
@@ -336,7 +341,7 @@ async function withTunnelPage<T>(url: string, tunnel: TunnelTarget | null, viewp
   const cookies = options.cookies ?? []
   const session = await openSession({
     remote,
-    contextOptions: { viewport },
+    contextOptions: { viewport, ...(options.hasTouch ? { hasTouch: true } : {}) },
     // A tunnel always installs the relay guard; with no tunnel the guard is
     // the hosted SSRF block, so a local run must not install it (localhost).
     // Cookies (verify_fix only) go on first, for the same reason as in
@@ -429,7 +434,11 @@ export async function scanPageOnEngine(
     : ((VIEWPORT_SIZES as Record<string, { width: number; height: number }>)[String(viewportPreset || 'desktop')] ?? VIEWPORT_SIZES.desktop)
   // Logged-in scan (local only): the session rides in the context options, so
   // the --disable-http2 rebuild in openSession keeps it.
-  const contextOptions = scanOptions.storageState && !remote ? { viewport, storageState: scanOptions.storageState } : { viewport }
+  const contextOptions = {
+    viewport,
+    ...touchFor(viewportPreset),
+    ...(scanOptions.storageState && !remote ? { storageState: scanOptions.storageState } : {}),
+  }
   const cookies = scanOptions.cookies ?? []
   const interactions = scanOptions.interactions ?? []
   // Steps run once, on the page the engine loaded; the outcomes are handed
@@ -1531,7 +1540,10 @@ const dispatchTool = async (request: CallToolRequest, opts: ServerOptions = {}):
     const url = args?.url as string
     const issues = args?.issues as PdfIssue[] | undefined
     if (!url || !Array.isArray(issues) || issues.length === 0) {
-      return toolError('Error: url and a non-empty issues array are required — pass the `issues[]` from scan_page.')
+      return toolError(
+        'Error: url and a non-empty issues array are required — pass the `issues[]` from scan_page.' +
+          (issues?.length === 0 ? ' Zero findings make no report: the page is clean for these checks, or it was not scanned. Read the scan_page answer to see which.' : ''),
+      )
     }
     try {
       const path = await generateReportPdf(url, issues, API_URL)
@@ -1790,6 +1802,9 @@ const dispatchTool = async (request: CallToolRequest, opts: ServerOptions = {}):
         }
       }
 
+      const missedRoot = rootMissNote(result, scanOptions.rootSelector, url)
+      if (missedRoot) return toolError(missedRoot)
+
       let recheck: Recheck | undefined
       if (args?.recheck === true) {
         const again = (signal?: AbortSignal) => recheckPage(scanned, (o) => scanPageOnEngine(url, tunnel, args?.viewport, { ...scanOptions, ...o }, Boolean(opts.remote), signal, opts.openSession), scanOptions.widget !== 'applied')
@@ -1878,6 +1893,7 @@ const dispatchTool = async (request: CallToolRequest, opts: ServerOptions = {}):
       const typeStratified = typesRescued
 
       const collapsedGroups = collapsedIssues.collapsedGroups
+      const gaps = coverageGaps(result)
       const unchecked = skippedFrames(result.stats.deterministic.engineWarnings)
       const payload = {
         url,
@@ -1905,6 +1921,8 @@ const dispatchTool = async (request: CallToolRequest, opts: ServerOptions = {}):
         // Whether the judge ran, and how many undecided findings had no verdict.
         judge: judgeMode,
         unsettled: result.unsettled ?? { count: 0, wcag: [] },
+        // What the scan could not check. Absent when it checked everything.
+        ...(gaps.length ? { engineWarnings: gaps } : {}),
         // Verdicts on findings the engines could not decide, from model-free rules
         // or the AI judge (violations are already in issues[]; passes are listed here with the reason).
         ...(result.judged?.length ? { judged: result.judged } : {}),
@@ -1925,6 +1943,7 @@ const dispatchTool = async (request: CallToolRequest, opts: ServerOptions = {}):
       const summary =
         setupLine +
         scanHeadline({ url, shown: shownSummary, ...(filtered ? { page: mergedSummary, filters: controlsList(controls) } : {}), issueEntries, collapsedGroups }) +
+        coverageGapsNote(gaps) +
         suppressedNote(suppressed) +
         skippedFramesNote(unchecked) +
         widgetViewNote(result.widget) +
@@ -2046,7 +2065,7 @@ const dispatchTool = async (request: CallToolRequest, opts: ServerOptions = {}):
         if (stepParse.steps.length) vfSetup.push(...(await runInteractions(page as InteractionPage, stepParse.steps)))
         return watch?.status()
       }
-      const pageOptions: TunnelPageOptions = cookieParse.cookies.length ? { cookies: cookieParse.cookies } : {}
+      const pageOptions: TunnelPageOptions = { ...touchFor(args?.viewport), ...(cookieParse.cookies.length ? { cookies: cookieParse.cookies } : {}) }
       // The status of the document the steps reached, not the one they started
       // from: a sign-in form that lands on a 404 is not a fixed page. Named
       // callbacks, so each withTunnelPage call site stays one line and the
@@ -2269,6 +2288,8 @@ const dispatchTool = async (request: CallToolRequest, opts: ServerOptions = {}):
       // for, and the note says which one.
       if (setup?.length) diffSetup.push({ side: sideLabel, outcomes: setup, cookies: 'error' in sideCookies ? 0 : sideCookies.cookies.length })
       if (result.blocked) return { issues: [], blocked: result.blocked, widget: result.widget }
+      const missedRoot = rootMissNote(result, scanOptions.rootSelector, target)
+      if (missedRoot) throw new Error(missedRoot)
       const project = (i: any): Projected => enrichIssue({ id: i.id, impact: i.impact, wcag: i.wcag, type: i.type, message: i.message, selector: i.selector, html: i.html?.slice(0, 400), fix: i.fix, ...(pointers[i.selector] ? { source: pointers[i.selector] } : {}) })
       return { issues: mergeSameElement(result.issues.map(project)), widget: result.widget, skippedFrames: skippedFrames(result.stats.deterministic.engineWarnings) }
     }
@@ -2617,6 +2638,8 @@ const dispatchTool = async (request: CallToolRequest, opts: ServerOptions = {}):
       /** Every finding on the page; `hidden` are the ids the repo's file suppresses. */
       issues?: any[]
       hidden?: Set<string>
+      /** What the scan of this page could not check. */
+      gaps?: string[]
       /** Adds the page's findings to the flow's own tables; the loop calls it. */
       record?: () => void
     }
@@ -2753,7 +2776,7 @@ const dispatchTool = async (request: CallToolRequest, opts: ServerOptions = {}):
               for (const c of r.unsettled?.wcag ?? []) flowUnsettledWcag.add(c)
             }
             const withSource = (list: typeof r.issues) => list.map((i) => (pointers[i.selector] ? { ...i, source: pointers[i.selector] } : i))
-            return { requested: target, status: 'scanned', finalUrl, issues: withSource(r.issues), hidden: drop, skippedFrames: skippedFrames(r.engineWarnings), record }
+            return { requested: target, status: 'scanned', finalUrl, issues: withSource(r.issues), hidden: drop, gaps: coverageGaps(r), skippedFrames: skippedFrames(r.engineWarnings), record }
           }
         } catch (err) {
           // A stale session can bounce to the login page mid-scan; core then
@@ -2877,7 +2900,7 @@ const dispatchTool = async (request: CallToolRequest, opts: ServerOptions = {}):
           ...(o.finalUrl ? { finalUrl: o.finalUrl } : {}),
           ...(o.reason ? { reason: o.reason } : {}),
           ...(o.status === 'scanned'
-            ? { issueCount: mergeSameElement(shown(o).map(projectIssue)).length, ...(o.skippedFrames?.length ? { skippedFrames: o.skippedFrames } : {}) }
+            ? { issueCount: mergeSameElement(shown(o).map(projectIssue)).length, ...(o.gaps?.length ? { engineWarnings: o.gaps } : {}), ...(o.skippedFrames?.length ? { skippedFrames: o.skippedFrames } : {}) }
             : {}),
         })),
         summary: {
@@ -2914,6 +2937,10 @@ const dispatchTool = async (request: CallToolRequest, opts: ServerOptions = {}):
       const droppedNote = droppedPages.length > 0
         ? `\n\n## Pages not scanned (${droppedPages.length})\n\n` +
           droppedPages.map((o) => `- ${o.requested} — ${o.status}: ${o.reason ?? 'no detail'}`).join('\n')
+        : ''
+      const partlyChecked = outcomes.filter((o) => o.gaps?.length)
+      const gapsNote = partlyChecked.length > 0
+        ? `\n\n## Pages with checks that did not run (${partlyChecked.length})\n\n` + partlyChecked.map((o) => `- ${o.requested}:${coverageGapsNote(o.gaps!)}`).join('\n')
         : ''
 
       const renderLine = (i: any) => {
@@ -2976,7 +3003,8 @@ const dispatchTool = async (request: CallToolRequest, opts: ServerOptions = {}):
               `\n` +
               flowNote +
               (showReadable ? readableList : '') +
-              droppedNote,
+              droppedNote +
+              gapsNote,
           },
           findingsBlock,
         ],
@@ -3166,7 +3194,7 @@ const dispatchTool = async (request: CallToolRequest, opts: ServerOptions = {}):
           const sizes = { desktop: { width: 1280, height: 720 }, tablet: { width: 768, height: 1024 }, mobile: { width: 375, height: 667 } }
           const session = await openSession({
             remote: opts.remote,
-            contextOptions: { viewport: sizes[viewport] },
+            contextOptions: { viewport: sizes[viewport], ...touchFor(viewport) },
             setupContext: (context) => (opts.remote ? installSsrfRoute(context, tunnel) : undefined),
           })
           // The race has already rejected if the deadline fired during launch;

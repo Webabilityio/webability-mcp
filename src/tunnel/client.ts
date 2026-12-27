@@ -2,9 +2,10 @@
  * The tunnel client — runs on the developer's machine.
  *
  * Its job is to be suspicious of the relay. The relay sends a path and this
- * fetches it from 127.0.0.1 on ONE port: the one the developer typed. Nothing
- * the relay says can change the host or the port, which is what keeps a tunnel
- * from becoming a general-purpose hole into their network.
+ * fetches it from the developer's own loopback on ONE port: the one the
+ * developer typed. Nothing the relay says can change the address or the port,
+ * which is what keeps a tunnel from becoming a general-purpose hole into their
+ * network.
  */
 import { WebSocket } from 'ws'
 
@@ -98,6 +99,9 @@ export function openTunnel(opts: TunnelClientOptions): Promise<TunnelHandle> {
       } catch {
         return
       }
+      // Same guard as the relay: a bare `null` frame is legal JSON and would
+      // throw on `.type`, killing the developer's tunnel process.
+      if (typeof msg !== 'object' || msg === null || Array.isArray(msg)) return
 
       if (msg.type === 'registered') {
         registered = true
@@ -143,7 +147,14 @@ export function openTunnel(opts: TunnelClientOptions): Promise<TunnelHandle> {
       // An auth-service outage is not a bad token. Telling someone to rotate a
       // working credential while the fault is ours wastes their afternoon.
       else if (code === 4503) reject(new Error('the WebAbility auth service is unreachable — your token is fine, try again shortly'))
-      else if (code === 4408) reject(new Error('the tunnel expired — open a new one'))
+      // 4408 before registration is the relay's register deadline: the handshake
+      // went quiet and the relay closed it. A stalled socket, not a credential
+      // fault, so it must not send anyone to `webability login`. (4408 after
+      // registration is an expired tunnel, and that path goes to onClosed.)
+      else if (code === 4408) reject(new Error('the relay closed an idle handshake — retry'))
+      // The per-address handshake cap. An office or carrier NAT is the usual
+      // cause, so say that rather than surfacing a bare code.
+      else if (code === 4429) reject(new Error('the relay is holding too many handshakes from your network — retry in a moment'))
       else if (code === 4400) reject(new Error(String(reason)))
       // Any other close before registration must still settle, or the caller
       // waits forever: a relay restart (4409), a dropped connection (1006).

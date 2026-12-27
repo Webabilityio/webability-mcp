@@ -311,6 +311,33 @@ export function widgetViewNote(w: WidgetViewNoteInput): string {
   )
 }
 
+/** scan() lists its warnings at the top; the engine (scan_page, diff_scan) keeps them in its stats. */
+interface WithWarnings {
+  engineWarnings?: string[]
+  stats?: { deterministic: { engineWarnings: string[] } }
+}
+const warningsOf = (result: WithWarnings): string[] => result.engineWarnings ?? result.stats?.deterministic.engineWarnings ?? []
+
+/** A rootSelector that matched nothing left nothing to scan: the message, or null. */
+export function rootMissNote(result: WithWarnings, rootSelector: string | undefined, url: string): string | null {
+  const miss = warningsOf(result).find((w) => w.startsWith('scope:root-miss') || w.startsWith('scope:invalid-selector'))
+  if (!miss) return null
+  const why = miss.startsWith('scope:root-miss') ? `matches no element at ${url}` : 'is not a valid CSS selector'
+  return `NOT SCANNED: rootSelector \`${rootSelector}\` ${why}, so nothing was checked. This is NOT a clean result. Correct the selector, or leave it out to scan the whole page.`
+}
+
+/** What the engine could not check. `tooling:` is about our own scripts and is in internal_bugs; frames are in skippedFrames. */
+export function coverageGaps(result: WithWarnings): string[] {
+  return warningsOf(result).filter((w) => !w.startsWith('tooling:') && skippedFrames([w]).length === 0)
+}
+
+const GAPS_SHOWN = 3
+export function coverageGapsNote(gaps: string[]): string {
+  if (gaps.length === 0) return ''
+  const more = gaps.length > GAPS_SHOWN ? ` (${gaps.length - GAPS_SHOWN} more in engineWarnings)` : ''
+  return ` This page may not have been fully checked: ${gaps.slice(0, GAPS_SHOWN).join('; ')}${more}.`
+}
+
 /**
  * Judge state and dropped undecided findings. With the judge off, a finding
  * that got no verdict is dropped from issues[], so a page can show 0 issues

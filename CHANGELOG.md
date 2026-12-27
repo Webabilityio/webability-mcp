@@ -14,6 +14,13 @@ this tree, mirror, then publish. See `docs/releases/2026-11-30-tool-output-contr
 
 - **Hosted server crash**: a scan page torn down under the request guard no
   longer ends the process.
+- `scan_page` and `diff_scan` with a `rootSelector` that matches nothing return an
+  error. They returned 0 issues, and `diff_scan` marked every finding as fixed.
+- `scan_page` and `flow_scan` name the checks that did not run (`engineWarnings`).
+- `viewport: "mobile"` loads the page as a touch device in `scan_page`,
+  `verify_fix` and `visual_audit`. A control that only a phone shows was not
+  scanned, and `verify_fix` called it fixed.
+- `check_color_contrast` mixes a translucent text colour into the background.
 
 ### Changed
 
