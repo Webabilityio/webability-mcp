@@ -6,6 +6,7 @@
  * bound refresh token on every restart. It is now required, and the server
  * refuses to start without it.
  */
+import './setup.ts'
 import assert from 'node:assert/strict'
 import { spawn } from 'node:child_process'
 import { createServer } from 'node:net'

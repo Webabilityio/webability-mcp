@@ -10,6 +10,7 @@
  * vite.dev/guide/ (live 2026-10-03): 36 of 64 issues were new_window_link
  * with the same fix, and the 50 cap truncated the list.
  */
+import './setup.ts'
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
 
@@ -22,6 +23,15 @@ const vercelInput = () => [
   { id: 'wa-non_text_contrast_insufficient-qldjiv', impact: 'moderate', wcag: '1.4.11', type: 'non_text_contrast_insufficient', message: 'border contrast', selector: SEL, fix: { op: 'set-attribute', attribute: 'style', value: 'border: 1px solid #909294;' }, fixability: 'visual' },
   { id: 'htmlcs-1-qldjiv', impact: 'moderate', wcag: '4.1.2', type: 'h91_inputtext_name', message: 'This textinput element does not have a name', selector: SEL, fix: { op: 'suggest' }, fixability: 'contextual' },
 ]
+
+test('merge: on a page that both findings share, the page message is the message of the entry', () => {
+  const [label, , name] = vercelInput()
+  const [merged] = mergeSameElement([
+    { ...label!, foundOn: ['/a'] },
+    { ...name!, foundOn: ['/a', '/b'] },
+  ])
+  assert.deepEqual(merged!.messageByPage, { '/a': merged!.message, '/b': name!.message })
+})
 
 test('merge: missing_label + h91_inputtext_name on one element become one issue; 1.4.11 stays separate', () => {
   const out = mergeSameElement(vercelInput())

@@ -8,6 +8,7 @@
  * expensive failure a fix skill can cause is "done!" on an unfixed element, so
  * that case is asserted here rather than trusted to prose.
  */
+import './setup.ts'
 import { mkdtempSync, rmSync } from 'node:fs'
 import { createServer as createHttpServer } from 'node:http'
 import { tmpdir } from 'node:os'

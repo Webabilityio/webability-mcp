@@ -10,6 +10,7 @@
  * `cssToolkit` are now separate fields from one function (detectPageStack);
  * no app signal is `unknown`, never the toolkit.
  */
+import './setup.ts'
 import assert from 'node:assert/strict'
 import { after, before, test } from 'node:test'
 

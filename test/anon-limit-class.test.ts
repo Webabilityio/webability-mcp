@@ -1,6 +1,7 @@
 // Every anonymous tool that launches a browser or calls the AI endpoint must
 // count against a per-IP bucket. check_color_contrast launches Chromium when
 // it is given a url, so it is heavy too.
+import './setup.ts'
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
 import { anonLimitClass } from '../src/anonGate.ts'

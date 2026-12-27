@@ -7,6 +7,7 @@
  * sits under the MCP SDK's default request timeout (60 s) and the judge gets
  * all the time the scan has left.
  */
+import './setup.ts'
 import assert from 'node:assert/strict'
 import dnsPromises from 'dns/promises'
 import { test } from 'node:test'

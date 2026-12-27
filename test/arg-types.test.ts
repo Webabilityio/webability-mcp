@@ -16,6 +16,7 @@ process.env.POSTHOG_PROJECT_API_KEY = 'phc_test_dummy'
 process.env.POSTHOG_HOST = 'http://127.0.0.1:9'
 process.env.POSTHOG_FLUSH_AT = '100000'
 
+import './setup.ts'
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
 

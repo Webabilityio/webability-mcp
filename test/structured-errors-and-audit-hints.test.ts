@@ -6,6 +6,7 @@
  * 2. start_audit / get_audit return { id, status, pollAfterSeconds, next, expiresAt }
  *    in structuredContent; an unknown or expired id is an execution error with a next step.
  */
+import './setup.ts'
 import { mkdtempSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'

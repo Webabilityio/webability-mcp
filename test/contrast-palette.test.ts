@@ -1,3 +1,4 @@
+import './setup.ts'
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
 import { contrastPalette, contrastLaunchesBrowser } from '../src/contrastPalette.ts'

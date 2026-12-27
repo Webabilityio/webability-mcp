@@ -8,6 +8,7 @@
  *                | contextual (needs DOM context / LLM judgment for the value)
  *                | visual (needs rendered output — contrast, focus ring, size)
  */
+import './setup.ts'
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
 

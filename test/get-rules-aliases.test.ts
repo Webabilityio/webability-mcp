@@ -4,6 +4,7 @@
  * Aliases map onto the canonical args; canonical wins; unknown args still
  * error naming the valid keys.
  */
+import './setup.ts'
 import assert from 'node:assert/strict'
 import { mkdtempSync } from 'node:fs'
 import { tmpdir } from 'node:os'

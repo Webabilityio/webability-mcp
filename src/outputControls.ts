@@ -91,6 +91,8 @@ export interface IssueRow {
   fix?: { op?: string; attribute?: string; value?: string }
   source?: { file?: string; line?: number; column?: number; component?: string }
   foundOn?: string[]
+  /** Per-page message when one finding merged from pages with different messages. */
+  messageByPage?: Record<string, string>
   /** Every rule id merged into this finding (see scanShaping.mergeSameElement). */
   rules?: string[]
   /** Set on a collapsed entry: how many elements it stands for. */
@@ -184,7 +186,11 @@ export function compactText(list: readonly IssueRow[]): string {
     out.push(`${rule} ×${instances} — ${meta}${h.message ? ` — ${h.message}` : ''}`)
     for (const i of items) {
       const src = i.source && typeof i.source === 'object' ? ` → ${formatSourceInline(i.source)}` : ''
-      const pages = i.foundOn?.length ? ` @ ${i.foundOn.join(', ')}` : ''
+      const pages = !i.foundOn?.length
+        ? ''
+        : i.messageByPage
+          ? ` @ ${i.foundOn.map((u) => `${u} — ${i.messageByPage?.[u] ?? i.message ?? ''}`).join('; ')}`
+          : ` @ ${i.foundOn.join(', ')}`
       if (i.count && i.examples) {
         for (const sel of i.examples) out.push(`  ${sel}${gateFlags(i)}${pages}`)
         if (i.count > i.examples.length) out.push(`  … +${i.count - i.examples.length} more — ${i.expand ?? `pass rules: ["${rule}"] to list every one`}`)

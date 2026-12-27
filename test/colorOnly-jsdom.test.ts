@@ -3,6 +3,7 @@
  * The colorOnly same-line gate needs layout; without it the detector must
  * fall back to its pre-layout behaviour, not throw (an engine-failed bug).
  */
+import './setup.ts'
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { fastScanHtml } from '../src/fastScan.js'

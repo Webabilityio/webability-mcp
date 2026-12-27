@@ -39,12 +39,20 @@ export interface JudgeEnvContext {
 
 const tokenScope = (token: string) => `token:${createHash('sha256').update(token).digest('hex').slice(0, 16)}`
 
+const hostedSecret = (env: NodeJS.ProcessEnv) => (env.MCP_TRIAL_INTERNAL_SECRET || '').trim()
+
+/** Tells our api that a call comes from the hosted server, whose one address serves every customer. Send it to our api only. */
+export function hostedProofHeader(remote: boolean | undefined, env: NodeJS.ProcessEnv = process.env): Record<string, string> {
+  const secret = remote ? hostedSecret(env) : ''
+  return secret ? { 'x-mcp-internal': secret } : {}
+}
+
 export function judgeOptionsFromEnv(ctx: JudgeEnvContext, env: NodeJS.ProcessEnv = process.env): JudgeOptions | undefined {
   if ((env.WEBABILITY_JUDGE || '').toLowerCase() === 'off') return undefined
   const timeoutRaw = Number(env.WEBABILITY_JUDGE_TIMEOUT_MS)
   const timeoutMs = Number.isFinite(timeoutRaw) && timeoutRaw > 0 ? Math.min(timeoutRaw, 120_000) : undefined
   if (ctx.remote) {
-    const internalSecret = (env.MCP_TRIAL_INTERNAL_SECRET || '').trim()
+    const internalSecret = hostedSecret(env)
     return {
       apiUrl: ctx.apiUrl,
       ...(ctx.anonymous ? {} : ctx.authToken ? { apiToken: ctx.authToken } : {}),

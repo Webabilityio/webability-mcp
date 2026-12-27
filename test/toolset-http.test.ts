@@ -7,6 +7,7 @@
  * documented behaviour was wrong, and a URL typo looked like our server was
  * down. The request layer now validates first and answers 400 with the message.
  */
+import './setup.ts'
 import assert from 'node:assert/strict'
 import { spawn, type ChildProcess } from 'node:child_process'
 import { createServer, type Server } from 'node:http'

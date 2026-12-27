@@ -9,6 +9,7 @@
  * "this is a webability-tunnel URL but no `tunnel_secret` was passed" to a
  * caller who had passed one (hosted telemetry, 2026-10).
  */
+import './setup.ts'
 import assert from 'node:assert/strict'
 import { afterEach, test } from 'node:test'
 

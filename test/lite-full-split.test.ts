@@ -10,6 +10,7 @@
  * These drive the real createServer() over an in-memory transport, so they
  * exercise the actual tools/list and dispatch, not a mock.
  */
+import './setup.ts'
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
 

@@ -3,6 +3,7 @@
  * (opening, error). Without live-region semantics a screen reader user hears
  * none of it (WCAG 4.1.3).
  */
+import './setup.ts'
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
 

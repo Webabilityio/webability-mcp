@@ -91,6 +91,7 @@ const ISSUE_SCHEMA = {
     source: { type: 'object' },
     sourceCandidates: { type: 'array', items: { type: 'string' } },
     foundOn: { type: 'array', items: { type: 'string' } },
+    messageByPage: { type: 'object', additionalProperties: { type: 'string' } },
     rules: { type: 'array', items: { type: 'string' } },
     count: { type: 'number' },
     examples: { type: 'array', items: { type: 'string' } },
@@ -161,6 +162,15 @@ const CARD_ISSUES_SCHEMA = {
  * detector named one (never the string "unknown"), `filters`/`pageTotal` only
  * when output controls were given.
  */
+const UNSETTLED_SCHEMA: ObjectSchema = {
+  type: 'object',
+  properties: {
+    count: { type: 'number' },
+    wcag: { type: 'array', items: { type: 'string' } },
+  },
+  required: ['count', 'wcag'],
+}
+
 export const SCAN_CARD_SCHEMA: ObjectSchema = {
   type: 'object',
   anyOf: [
@@ -172,6 +182,8 @@ export const SCAN_CARD_SCHEMA: ObjectSchema = {
         level: { type: 'string', enum: ['A', 'AA', 'AAA'] },
         summary: SUMMARY_SCHEMA,
         issuesTotal: { type: 'number' },
+        judge: { type: 'string', enum: ['on', 'off'] },
+        unsettled: UNSETTLED_SCHEMA,
         framework: { type: 'string' },
         filters: { type: 'string' },
         pageTotal: { type: 'number' },
@@ -341,6 +353,8 @@ export const FLOW_SCAN_SCHEMA: ObjectSchema = {
         level: { type: 'string', enum: ['A', 'AA', 'AAA'] },
         summary: SUMMARY_SCHEMA,
         issuesTotal: { type: 'number' },
+        judge: { type: 'string', enum: ['on', 'off'] },
+        unsettled: UNSETTLED_SCHEMA,
         framework: { type: 'string' },
         filters: { type: 'string' },
         pageTotal: { type: 'number' },
@@ -402,6 +416,8 @@ export const FLOW_SCAN_SCHEMA: ObjectSchema = {
         suppressed: SUPPRESSED_SCHEMA,
         issueEntries: { type: 'number' },
         issuesTotal: { type: 'number' },
+        judge: { type: 'string', enum: ['on', 'off'] },
+        unsettled: UNSETTLED_SCHEMA,
         counts: { type: 'string' },
       },
       required: ['kind', 'startUrl', 'pagesRequested', 'pagesScanned', 'pages', 'summary', 'truncated', 'offset', 'nextOffset', 'issues', 'issueEntries', 'issuesTotal'],

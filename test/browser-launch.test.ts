@@ -4,6 +4,7 @@
  * one actionable line, never Playwright's raw banner. Launcher and installer
  * are injected: nothing here downloads a browser.
  */
+import './setup.ts'
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
 

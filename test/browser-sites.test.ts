@@ -4,6 +4,7 @@
  * fallback, so a fresh machine gets Playwright's raw "Executable doesn't
  * exist" banner (friction register rows 1, 2, 13).
  */
+import './setup.ts'
 import assert from 'node:assert/strict'
 import { readdirSync, readFileSync } from 'node:fs'
 import path from 'node:path'

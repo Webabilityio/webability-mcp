@@ -21,6 +21,8 @@ export function sessionPage(session: BrowserSession): Page {
     waitForLoadState: (s, o) => p().waitForLoadState(s, o),
     url: () => p().url(),
     addScriptTag: (o) => p().addScriptTag(o),
+    setViewportSize: (s) => p().setViewportSize(s),
+    viewportSize: () => p().viewportSize(),
     // The engine blocks our own widget through a route. Page routes run before
     // the context's SSRF / tunnel routes, and `fallback` hands every other
     // request to them, so their guards still decide.

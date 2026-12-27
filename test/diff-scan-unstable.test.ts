@@ -4,6 +4,7 @@
  * it is called new or fixed. Seen on a live site: one unchanged page gave
  * "2 new, 6 fixed".
  */
+import './setup.ts'
 import assert from 'node:assert/strict'
 import { createServer as createHttpServer } from 'node:http'
 import dnsPromises from 'dns/promises'
@@ -94,11 +95,18 @@ test('a count change on one pair only is unstable', async () => {
 // from a local slow server through openSession.
 // Runs one hosted diff_scan. Load 2 differs from load 1, so a second pair is
 // wanted. From `hangFrom` on, the page never answers.
-const hostedDiff = async (budgetMs: number | undefined, delayMs: number, hangFrom: number) => {
+// With `firstPairTakesMs` the server's clock stands still and moves by that much
+// when the first pair is done, so a loaded runner cannot change how much budget
+// is left for the second pair. Timers still run in real time.
+const hostedDiff = async (budgetMs: number | undefined, delayMs: number, hangFrom: number, firstPairTakesMs?: number) => {
   const { openSession } = await import('../src/browser.ts')
   const seenSlow = { baseline: 0, current: 0 }
   let thirdLoadAt = 0
   const startedAt: Record<number, number> = {}
+  const closed = new Set<unknown>()
+  let firstPairDoneAt = 0
+  const realNow = Date.now
+  let now = 0
   const sockets = new Set<import('node:net').Socket>()
   const slow = createHttpServer((req, res) => {
     if (req.url !== '/' && req.url !== '/?c') { res.writeHead(204); res.end(); return }
@@ -130,18 +138,31 @@ const hostedDiff = async (budgetMs: number | undefined, delayMs: number, hangFro
         if (!res) return route.abort().catch(() => {})
         await route.fulfill({ status: res.status, contentType: 'text/html', body: await res.text() }).catch(() => {})
       })
+      const close = session.close.bind(session)
+      session.close = async () => {
+        await close()
+        if (!firstPairTakesMs || firstPairDoneAt || closed.add(session).size < 2) return
+        firstPairDoneAt = performance.now()
+        now += firstPairTakesMs
+      }
       return session
     },
   })
   const c = new Client({ name: 'test', version: '1' }, { capabilities: {} })
   await Promise.all([server.connect(b), c.connect(a)])
   try {
+    if (firstPairTakesMs) {
+      now = realNow()
+      Date.now = () => now
+    }
     const started = Date.now()
     const r: any = await c.callTool({ name: 'diff_scan', arguments: { baselineUrl: slowUrl, url: slowUrl + '?c', format: 'json', context: 'Checking the hosted diff budget covers the second pass.' } })
     const text = r.content.map((x: any) => x.text).join('\n')
     assert.notEqual(r.isError, true, text)
-    return { text, elapsed: Date.now() - started, started, thirdLoadAt, startedAt }
+    const sinceFirstPair = performance.now() - firstPairDoneAt
+    return { text, elapsed: Date.now() - started, sinceFirstPair, firstPairDone: firstPairDoneAt > 0, thirdLoadAt, startedAt }
   } finally {
+    Date.now = realNow
     ;(dnsPromises as any).lookup = realLookup
     await c.close()
     for (const s of sockets) s.destroy()
@@ -150,24 +171,26 @@ const hostedDiff = async (budgetMs: number | undefined, delayMs: number, hangFro
 }
 
 test('hosted diff_scan: the second pair shares the call budget and an unfinished pair is unconfirmed', async () => {
-  // Wide enough that a first pair on a loaded machine still leaves room for the second.
   const BUDGET_MS = 24_000
-  const { text, elapsed, started, thirdLoadAt } = await hostedDiff(BUDGET_MS, 0, 3)
+  const FIRST_PAIR_MS = 8_000
+  const { text, sinceFirstPair, firstPairDone, thirdLoadAt } = await hostedDiff(BUDGET_MS, 0, 3, FIRST_PAIR_MS)
+  assert.ok(firstPairDone, 'the clock must have moved')
   assert.ok(thirdLoadAt > 0, 'the second pair must have started')
-  assert.ok(thirdLoadAt - started > 500, 'the first pair must take a visible time, or this test cannot tell a restarted budget')
-  assert.ok(elapsed < BUDGET_MS + 1_500, `returned after ${elapsed}ms; budget ${BUDGET_MS}ms counts from the start of the call`)
+  // The second pair hangs, so it ends with what is left (16 s), not with a new 24 s budget.
+  const left = BUDGET_MS - FIRST_PAIR_MS
+  assert.ok(sinceFirstPair < left + 5_000, `second pair ran ${sinceFirstPair}ms; ${left}ms of the budget was left`)
   assert.match(text, /^UNCONFIRMED: 1 possible new/)
   assert.doesNotMatch(text, /REGRESSIONS/)
   assert.match(text, /"unconfirmed": ?true/)
 }, 45_000)
 
 test('hosted diff_scan: a second pair that cannot fit does not start, and the reply comes early', async () => {
-  // Each load takes over half the budget, so a second pair never fits. The rest
-  // is for the scan itself: 10s was too little on a busy CI runner.
-  const BUDGET_MS = 36_000
-  const { text, elapsed, thirdLoadAt } = await hostedDiff(BUDGET_MS, 19_000, 99)
+  // The first pair takes over half the budget.
+  const BUDGET_MS = 22_000
+  const { text, sinceFirstPair, firstPairDone, thirdLoadAt } = await hostedDiff(BUDGET_MS, 0, 99, 13_000)
+  assert.ok(firstPairDone, 'the clock must have moved')
   assert.equal(thirdLoadAt, 0, 'no third load')
-  assert.ok(elapsed < BUDGET_MS, `returned after ${elapsed}ms`)
+  assert.ok(sinceFirstPair < 9_000, `replied ${sinceFirstPair}ms after the first pair`)
   assert.match(text, /^UNCONFIRMED: 1 possible new/)
 }, 45_000)
 

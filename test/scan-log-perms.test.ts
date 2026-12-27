@@ -3,6 +3,7 @@
  * query strings (#201). On a shared machine it must be readable by its owner
  * only: directory 0700, files 0600. Recording and reading back still work.
  */
+import './setup.ts'
 import assert from 'node:assert/strict'
 import { chmodSync, mkdirSync, mkdtempSync, readdirSync, statSync } from 'node:fs'
 import { tmpdir } from 'node:os'

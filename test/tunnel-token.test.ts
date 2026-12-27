@@ -5,6 +5,7 @@
  * (existing scripts pass it) while preferring the environment, and must say so
  * on stderr when the flag is used. It also must not hang on an idle stdin.
  */
+import './setup.ts'
 import assert from 'node:assert/strict'
 import { PassThrough } from 'node:stream'
 import test from 'node:test'

@@ -3,6 +3,7 @@
  * net::ERR_HTTP2_PROTOCOL_ERROR. One retry in a fresh browser launched with
  * --disable-http2 gets through. Only on that error, only once.
  */
+import './setup.ts'
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
 

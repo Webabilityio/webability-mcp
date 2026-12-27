@@ -5,6 +5,7 @@
  * so this exercises the actual SSRF guard and the actual message — not a mock
  * of either.
  */
+import './setup.ts'
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
 

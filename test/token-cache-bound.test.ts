@@ -9,6 +9,7 @@
  * good", so an expired token skipped the bad-token limiter and could be
  * retried without limit.
  */
+import './setup.ts'
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
 

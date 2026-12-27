@@ -6,6 +6,7 @@
 process.env.WEBABILITY_SCAN_LOG = 'off'
 process.env.WEBABILITY_JUDGE = 'off'
 
+import './setup.ts'
 import assert from 'node:assert/strict'
 import dnsPromises from 'node:dns/promises'
 import { createServer as createHttpServer, type Server as HttpServer } from 'node:http'

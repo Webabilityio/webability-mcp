@@ -10,6 +10,7 @@
  *    the 1.3.1 / 4.1.2 rules (and axe duplicate-id-aria, tagged 4.1.2)
  *    already report.
  */
+import './setup.ts'
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
 

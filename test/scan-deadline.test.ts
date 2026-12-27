@@ -5,6 +5,7 @@
  *
  * Needs Chromium, like the other mcp scan tests.
  */
+import './setup.ts'
 import assert from 'node:assert/strict'
 import { execFileSync } from 'node:child_process'
 import { test } from 'node:test'

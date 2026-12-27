@@ -6,6 +6,7 @@
 process.env.WEBABILITY_SCAN_TELEMETRY = 'off'
 process.env.WEBABILITY_JUDGE = 'off'
 
+import './setup.ts'
 import assert from 'node:assert/strict'
 import { mkdtempSync, writeFileSync } from 'node:fs'
 import { promises as dnsPromises } from 'node:dns'

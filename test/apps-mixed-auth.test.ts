@@ -17,6 +17,7 @@
  * The SDK Client strips unknown top-level tool keys, so tools/list is read as
  * raw JSON-RPC here.
  */
+import './setup.ts'
 import { mkdtempSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join, dirname } from 'node:path'

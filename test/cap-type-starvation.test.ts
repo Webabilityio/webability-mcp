@@ -5,6 +5,7 @@
  * moderates, 26 keyboard_trap moderates — the plain severity-sorted cut
  * returned 0 keyboard_trap; the stratified cap must return all its types.
  */
+import './setup.ts'
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
 

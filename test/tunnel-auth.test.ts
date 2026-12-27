@@ -7,6 +7,7 @@
  * page. These tests exist so that cannot happen again with a key to someone's
  * laptop.
  */
+import './setup.ts'
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
 

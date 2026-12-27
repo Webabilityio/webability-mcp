@@ -8,6 +8,7 @@
 process.env.WEBABILITY_SCAN_TELEMETRY = 'off'
 process.env.WEBABILITY_SCAN_LOG = 'off'
 
+import './setup.ts'
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
 

@@ -4,6 +4,7 @@
  * the unscoped package name. Without it: "npm error could not determine
  * executable to run" (every client, 2026-10-03 agent matrix).
  */
+import './setup.ts'
 import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
 import { test } from 'node:test'

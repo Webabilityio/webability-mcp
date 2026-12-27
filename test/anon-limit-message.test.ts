@@ -5,6 +5,7 @@
  * from a shared IP). The message now states the limit, when the limiter's
  * own window resets, and how to sign in.
  */
+import './setup.ts'
 import assert from 'node:assert/strict'
 import { spawn, type ChildProcess } from 'node:child_process'
 import { createServer } from 'node:net'

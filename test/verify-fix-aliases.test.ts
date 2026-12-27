@@ -4,6 +4,7 @@
  * whole-element verdict). Aliases map onto url/selector/wcag; canonical wins;
  * unknown args are errors. All paths here return before any browser launch.
  */
+import './setup.ts'
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
 

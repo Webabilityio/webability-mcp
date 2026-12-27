@@ -11,6 +11,7 @@ This document covers, per feature, what stays on your machine and what leaves it
 - **`generate_report_pdf`** (local server only) sends the findings you pass it, with their HTML snippets, selectors and the page URL, to WebAbility's API to render the PDF.
 - **Scan history is written only to your disk** (`~/.webability/scans/`) — never uploaded.
 - **`submit_feedback`** sends exactly what the agent wrote — `task`, `kind`, `impact`, `description`, optional tool name — to PostHog (hosted, or local when you set a PostHog key). No page content, and bearer tokens / email addresses are redacted. Without a key it appends one line to `~/.webability/feedback.jsonl` and sends nothing.
+- **`webability feedback`** (the CLI command) sends the same fields through the hosted `submit_feedback`, with the CLI version. When you are signed in it sends your token, and PostHog stores only a SHA-256 hash of it.
 - **`search_docs`** reads a static index inside this package. No network, no account.
 - **`cookies` / `interactions`** (page setup on `scan_page` and `flow_scan`) never reach WebAbility. Cookie name/value pairs are set on the browser context for that one call and discarded with it; results name cookies by COUNT, never by content. `storageState` is a local file and is refused on the hosted server.
 

@@ -19,6 +19,7 @@
  *    nodeLimit arg must allow direct recovery (hosted servers keep no
  *    history).
  */
+import './setup.ts'
 import assert from 'node:assert/strict'
 import { mkdtempSync } from 'node:fs'
 import { tmpdir } from 'node:os'

@@ -5,6 +5,7 @@
  * lookup or browser work. Local installs scan the caller's own machine and
  * keep whatever they ask for.
  */
+import './setup.ts'
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
 

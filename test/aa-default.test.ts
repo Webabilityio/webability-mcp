@@ -9,6 +9,7 @@
 process.env.WEBABILITY_SCAN_TELEMETRY = 'off'
 process.env.WEBABILITY_SCAN_LOG = 'off'
 
+import './setup.ts'
 import assert from 'node:assert/strict'
 import { createServer as createHttpServer, type Server as HttpServer } from 'node:http'
 import { after, before, test } from 'node:test'

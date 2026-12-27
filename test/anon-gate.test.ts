@@ -2,6 +2,7 @@
  * Hosted anonymous gate (http.ts): the per-IP trial and rate limit must key on
  * an address the caller cannot choose, and must see EVERY tool a request calls.
  */
+import './setup.ts'
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
 import { anonCallCost, anonLimitClass, calledTools, clientIp, createAnonLimiter } from '../src/anonGate.ts'

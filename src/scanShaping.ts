@@ -118,6 +118,19 @@ function compareCriteria(a: string, b: string): number {
 
 const unique = <T>(xs: T[]) => [...new Set(xs)]
 
+/** Per-URL message map across merged findings, only when the messages differ. On one page the first finding speaks, so pass the primary first. */
+function perPageMessages<T extends Shaped>(list: readonly T[]): Record<string, string> | undefined {
+  const out: Record<string, string> = {}
+  for (const x of list) {
+    for (const url of x.foundOn ?? []) {
+      const m = x.messageByPage?.[url] ?? x.message
+      if (m !== undefined) out[url] ??= m
+    }
+    for (const [url, m] of Object.entries(x.messageByPage ?? {})) out[url] ??= m
+  }
+  return new Set(Object.values(out)).size > 1 ? out : undefined
+}
+
 /**
  * Merge findings on the same element that are the same accessible-name
  * problem. Findings outside the family, and family members alone on their
@@ -152,7 +165,8 @@ export function mergeSameElement<T extends Shaped>(list: readonly T[]): T[] {
     const rules = unique([...(primary.rules ?? [String(primary.type)]), ...others.flatMap((x) => x.rules ?? [String(x.type)])])
     const alsoReportedAs = unique([...(primary.alsoReportedAs ?? []), ...others.flatMap((x) => [...(x.id ? [x.id] : []), ...(x.alsoReportedAs ?? [])])])
     const foundOn = g.some((x) => x.foundOn) ? unique(g.flatMap((x) => x.foundOn ?? [])) : undefined
-    out.push({ ...primary, impact, wcag, rules, alsoReportedAs, ...(foundOn ? { foundOn } : {}) })
+    const messageByPage = perPageMessages([primary, ...others])
+    out.push({ ...primary, impact, wcag, rules, alsoReportedAs, ...(foundOn ? { foundOn } : {}), ...(messageByPage ? { messageByPage } : {}) })
   }
   return out
 }
@@ -209,6 +223,7 @@ export function collapseRepeats<T extends Shaped>(list: readonly T[], controls: 
     const count = m.reduce((n, x) => n + (x.count ?? 1), 0)
     const examples = unique(m.flatMap((x) => x.examples ?? (x.selector ? [x.selector] : []))).slice(0, COLLAPSE_EXAMPLES)
     const foundOn = m.some((x) => x.foundOn) ? unique(m.flatMap((x) => x.foundOn ?? [])) : undefined
+    const messageByPage = perPageMessages(m)
     // One entry speaks for every member, so it may only carry a value and a
     // tier they all share. Per-element values (labels, alt text) differ.
     const values = new Set(m.map((x) => String(x.fix?.value ?? '')))
@@ -226,6 +241,7 @@ export function collapseRepeats<T extends Shaped>(list: readonly T[], controls: 
         ? `${count} elements share this rule and fix; ${examples.length} shown. Pass rules: ["${type}"] to list every one.`
         : `${count} elements share this rule and fix op, but the value differs per element; ${examples.length} shown. Pass rules: ["${type}"] to get each element's own value.`,
       ...(foundOn ? { foundOn } : {}),
+      ...(messageByPage ? { messageByPage } : {}),
     })
   }
   return { list: out, collapsedGroups }
@@ -293,6 +309,21 @@ export function widgetViewNote(w: WidgetViewNoteInput): string {
     ' DOM measured: UNKNOWN — our own widget could be neither blocked nor confirmed as applied, so findings here may mix' +
     ' the site\'s markup with our widget\'s patches. Do not compare them with a source-view scan.'
   )
+}
+
+/**
+ * Judge state and dropped undecided findings. With the judge off, a finding
+ * that got no verdict is dropped from issues[], so a page can show 0 issues
+ * and still have open questions. Say the judge state and how many stayed
+ * unsettled, so "0 issues" is never read as a clean page.
+ */
+export function judgeUnsettledNote(judge: 'on' | 'off', unsettled?: { count: number; wcag: string[] }): string {
+  const count = unsettled?.count ?? 0
+  const wcag = unsettled?.wcag ?? []
+  const head = `AI judge: ${judge}. `
+  if (count === 0) return head + '0 findings stayed unsettled.'
+  const criteria = wcag.length ? ` (WCAG ${wcag.join(', ')})` : ''
+  return head + `${plural(count, 'finding', 'findings')} stayed unsettled${criteria}: no verdict was reached, so their absence from issues[] is not a pass.`
 }
 
 /**

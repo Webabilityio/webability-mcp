@@ -3,6 +3,7 @@
  * scans, but the hosted anonymous rate limit only knows the names in
  * HEAVY_TOOLS. Every tool that can launch a browser must be in that set.
  */
+import './setup.ts'
 import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
 import { test } from 'node:test'

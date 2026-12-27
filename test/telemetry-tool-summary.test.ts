@@ -8,6 +8,7 @@
  * call was recorded as "no summary" instead of total 0 (telemetry.e2e.mjs
  * caught it).
  */
+import './setup.ts'
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
 

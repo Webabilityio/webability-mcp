@@ -3,6 +3,7 @@
  * must describe the hosted server from the same sources the live server uses
  * (version.ts, the real tools/list, server.json) — never a hand-written copy.
  */
+import './setup.ts'
 import { test, before, after } from 'node:test'
 import assert from 'node:assert/strict'
 import { spawn, type ChildProcess } from 'node:child_process'

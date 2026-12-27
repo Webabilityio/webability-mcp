@@ -5,6 +5,7 @@
  * with backoff, and prints the NEW url + secret (the registry is in memory,
  * so the old pair is gone). Any other close still exits non-zero.
  */
+import './setup.ts'
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
 

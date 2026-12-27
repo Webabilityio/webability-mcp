@@ -4,6 +4,7 @@
  * backend vision call alone took ~134s. The tool must give up inside the
  * client's window and say which phase ran out, and must never leak a browser.
  */
+import './setup.ts'
 import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
 import { test } from 'node:test'

@@ -10,6 +10,7 @@
  * fail loudly instead of drifting. When you change one side, change both and
  * update the hash in the same commit.
  */
+import './setup.ts'
 import assert from 'node:assert/strict'
 import { createHash } from 'node:crypto'
 import { readFileSync } from 'node:fs'

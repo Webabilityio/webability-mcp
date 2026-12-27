@@ -2,6 +2,7 @@
  * P0: the hosted SSRF pre-dispatch guard must cover EVERY URL-carrying arg,
  * including verify_fix aliases (page / pageUrl) and diff_scan baselineUrl.
  */
+import './setup.ts'
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
 

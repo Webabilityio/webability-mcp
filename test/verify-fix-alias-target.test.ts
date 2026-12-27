@@ -3,6 +3,7 @@
  * reads the target — the tunnel secret pairing, local scan history, hosted
  * telemetry, and the tool's own schema text — must see the same resolved URL.
  */
+import './setup.ts'
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
 

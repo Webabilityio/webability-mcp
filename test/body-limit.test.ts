@@ -3,6 +3,7 @@
  * an oversized body (declared or chunked) and still returns a normal one.
  * The full-server check is body-limit.e2e.mjs.
  */
+import './setup.ts'
 import assert from 'node:assert/strict'
 import { createServer, request } from 'node:http'
 import { AddressInfo } from 'node:net'

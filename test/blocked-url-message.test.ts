@@ -11,6 +11,7 @@
  * The guard is correct and untouched. These pin the MESSAGE, and the one place
  * it must stay generic.
  */
+import './setup.ts'
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
 

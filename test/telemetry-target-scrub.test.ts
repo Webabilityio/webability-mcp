@@ -6,6 +6,7 @@
  * tags, color pairs, list/id markers) pass through untouched, and the LOCAL
  * scan log keeps the full URL (it never leaves the machine).
  */
+import './setup.ts'
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
 

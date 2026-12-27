@@ -13,6 +13,7 @@
  * A local stub stands in for the platform and the model; the real scan_html
  * tool runs end to end.
  */
+import './setup.ts'
 import './isolate-login.ts'
 process.env.WEBABILITY_SCAN_TELEMETRY = 'off'
 process.env.WEBABILITY_SCAN_LOG = 'off'

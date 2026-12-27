@@ -5,6 +5,7 @@
  * "require() of ES Module ... not supported". The server must refuse to start instead, with one
  * message that names the Node it needs, and package.json engines must say the same range.
  */
+import './setup.ts'
 import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
 import { test } from 'node:test'

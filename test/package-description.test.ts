@@ -3,6 +3,7 @@
  * (scripts/build-mirror.mjs copies it), so it follows the same rule as tool
  * output: no `incomplete` / "needs review" bucket.
  */
+import './setup.ts'
 import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
 import { test } from 'node:test'

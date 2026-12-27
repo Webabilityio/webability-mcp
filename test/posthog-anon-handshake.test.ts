@@ -3,6 +3,7 @@
  * PostHog allowance and name nobody, so they are not sent. Drives the real
  * createServer and posthog-node client against a local ingestion server.
  */
+import './setup.ts'
 import assert from 'node:assert/strict'
 import { createServer as createHttpServer } from 'node:http'
 import type { AddressInfo } from 'node:net'

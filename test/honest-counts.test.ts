@@ -9,6 +9,7 @@
  * Drives the real scan_page (local transport) on a localhost fixture that
  * yields 11 issues, of which 6 missing_alt collapse into one entry.
  */
+import './setup.ts'
 import assert from 'node:assert/strict'
 import { after, before, test } from 'node:test'
 

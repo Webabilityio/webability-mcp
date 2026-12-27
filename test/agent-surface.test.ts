@@ -11,6 +11,7 @@
  * 3. tool results carry a dashboard deep link for the human, only on routes the
  *    dashboard registers.
  */
+import './setup.ts'
 import { mkdtempSync, readFileSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'

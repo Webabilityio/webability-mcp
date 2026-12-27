@@ -18,6 +18,7 @@
  * The file must stay cold-first: node runs each test file in its own process,
  * so the first test here sees no engine thread and pays the real cold start.
  */
+import './setup.ts'
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
 import { Worker } from 'node:worker_threads'

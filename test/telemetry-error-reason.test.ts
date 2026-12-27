@@ -5,6 +5,7 @@
  * message ("fetch_failed: 500"), at most 300 chars, never page content,
  * query strings, tokens or emails. Success events carry no `error` at all.
  */
+import './setup.ts'
 import { mkdtempSync } from 'node:fs'
 import { homedir, platform, tmpdir } from 'node:os'
 import { join } from 'node:path'

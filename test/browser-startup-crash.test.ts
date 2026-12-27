@@ -3,6 +3,7 @@
  * newContext ("Target page, context or browser has been closed"). One fresh
  * launch gets through; any other error, or a second crash, still throws.
  */
+import './setup.ts'
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
 

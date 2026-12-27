@@ -3,6 +3,7 @@
  * scan_html / diff_scan — `minImpact`, `rules[]`, `wcag[]` allow-lists and
  * `format: "compact"` (one line per element, shared rule metadata once).
  */
+import './setup.ts'
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
 

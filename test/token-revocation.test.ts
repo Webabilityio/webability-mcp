@@ -7,6 +7,7 @@
  * Now any platform call made with the caller's own token that answers 401/403
  * evicts the token, so the next request re-validates against the platform.
  */
+import './setup.ts'
 import assert from 'node:assert/strict'
 import { afterEach, test } from 'node:test'
 

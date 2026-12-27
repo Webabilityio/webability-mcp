@@ -4,6 +4,7 @@
  * fair-use limits; a free account unlocks visual_audit / start_audit / get_audit.
  * Nothing user-facing may mention trial, claim tokens, paid tiers or credits.
  */
+import './setup.ts'
 import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
 import { test } from 'node:test'

@@ -24,7 +24,7 @@ import { execFile } from 'child_process'
 import { promisify } from 'util'
 import type { BrowserContext } from 'playwright'
 import { blockedUrlMessage, resolvedAddressFrom } from './blockedUrlMessage.js'
-import { judgeOptionsFromEnv } from './judgeConfig.js'
+import { hostedProofHeader, judgeOptionsFromEnv } from './judgeConfig.js'
 import { describeScanTarget, newScanId, readScanHistory, readScanResult, recordScan, scanLogDir, scanLogEnabled } from './scanLog.js'
 import { errorHint, type ErrorHint } from './toolErrorHint.js'
 import type { ToolCall } from './anonGate.js'
@@ -39,7 +39,7 @@ import { IMPACT_RANK, INLINE_BUDGET, OFFSET_PROPERTY, OUTPUT_CONTROL_PROPERTIES,
 import { markCmsRendered, readElementFacts, remediatedFindings, withGates, type ElementFacts, type FixGates } from './fixGates.js'
 import { findSuppression, loadSuppressions, suppressedNote, suppressedReport, type Suppression, type Suppressions } from './suppressions.js'
 import { collectSourcePointers, findSourceCandidates, installJsxDevSourceHook, type SourcePointer } from './sourcePointers.js'
-import { collapseRepeats, countFindings, dropObsoleteParsing, findingKey, mergeSameElement, recountSummary, takeFinding, scanHeadline, skippedFrames, skippedFramesNote, truncationNote, widgetViewNote } from './scanShaping.js'
+import { collapseRepeats, countFindings, dropObsoleteParsing, findingKey, mergeSameElement, recountSummary, takeFinding, scanHeadline, skippedFrames, skippedFramesNote, truncationNote, widgetViewNote, judgeUnsettledNote } from './scanShaping.js'
 import { SCAN_HTML_DEADLINE_MS, ScanHtmlBusyError, ScanHtmlLimitError, assertScanHtmlWithinCaps, fastScanHtml, scanHtmlQueue } from './fastScan.js'
 import { withBrowserDeadline, openSession } from './browser.js'
 import { assertSafeUrl, normalizeUrlArg } from './publicUrl.js'
@@ -201,6 +201,8 @@ export interface ServerOptions {
    *  no account behind it, so its calls are throttled per IP and attributed to a
    *  constant distinct id instead of an account hash (#227). */
   operator?: boolean
+  /** The request came from `webability feedback`: its report is filed as the CLI's. */
+  cliVersion?: string
   /** Hosted scan_page / diff_scan / flow_scan time budget. Tests set it low; production uses HOSTED_CALL_DEADLINE_MS. */
   scanPageDeadlineMs?: number
   /** scan_html (in-process) time budget. Tests set it low; production uses SCAN_HTML_DEADLINE_MS. */
@@ -1494,7 +1496,12 @@ const dispatchTool = async (request: CallToolRequest, opts: ServerOptions = {}):
     const distinctId = analyticsIdentity(opts)?.distinctId
     const result = await submitFeedback(
       { task: task.slice(0, FEEDBACK_LIMITS.task), kind: kind as (typeof FEEDBACK_KINDS)[number], impact: impact as (typeof FEEDBACK_IMPACTS)[number], description: String(args?.description ?? ''), ...(toolName ? { toolName } : {}) },
-      { transport: opts.remote ? 'hosted' : 'local', ...(distinctId ? { distinctId } : {}), version: MCP_VERSION },
+      {
+        ...(opts.cliVersion
+          ? ({ source: 'cli', transport: 'local', version: opts.cliVersion } as const)
+          : ({ transport: opts.remote ? 'hosted' : 'local', version: MCP_VERSION } as const)),
+        ...(distinctId ? { distinctId } : {}),
+      },
     )
     if ('refusal' in result) return toolError(`Error: ${result.refusal}`)
     const where =
@@ -1704,6 +1711,9 @@ const dispatchTool = async (request: CallToolRequest, opts: ServerOptions = {}):
 
     const suppressions = opts.remote ? undefined : loadSuppressions(String(args?.sourceRoot || process.cwd()))
     try {
+      // Hosted: the judge must finish inside the scan deadline (see judgeWithin).
+      const scanJudge = opts.remote ? judgeWithin(judgeFor(opts), startedAt + (opts.scanPageDeadlineMs ?? HOSTED_CALL_DEADLINE_MS) - JUDGE_DEADLINE_MARGIN_MS) : judgeFor(opts)
+      const judgeMode: 'on' | 'off' = scanJudge ? 'on' : 'off'
       const scanOptions: PageScanOptions = {
         rootSelector: args?.rootSelector as string | undefined,
         level: scanLevel(controls),
@@ -1714,8 +1724,7 @@ const dispatchTool = async (request: CallToolRequest, opts: ServerOptions = {}):
         ...(storageState ? { storageState } : {}),
         ...(cookieParse.cookies.length ? { cookies: cookieParse.cookies } : {}),
         ...(stepParse.steps.length ? { interactions: stepParse.steps } : {}),
-        // Hosted: the judge must finish inside the scan deadline (see judgeWithin).
-        judge: opts.remote ? judgeWithin(judgeFor(opts), startedAt + (opts.scanPageDeadlineMs ?? HOSTED_CALL_DEADLINE_MS) - JUDGE_DEADLINE_MARGIN_MS) : judgeFor(opts),
+        judge: scanJudge,
       }
       // Hosted only: an HTTP caller that gives up shows a bare timeout. Stop
       // first and say what to do. Local stdio has no such limit.
@@ -1893,6 +1902,9 @@ const dispatchTool = async (request: CallToolRequest, opts: ServerOptions = {}):
         issuesReturned: capIssues.length,
         issueEntries,
         issuesTotal,
+        // Whether the judge ran, and how many undecided findings had no verdict.
+        judge: judgeMode,
+        unsettled: result.unsettled ?? { count: 0, wcag: [] },
         // Verdicts on findings the engines could not decide, from model-free rules
         // or the AI judge (violations are already in issues[]; passes are listed here with the reason).
         ...(result.judged?.length ? { judged: result.judged } : {}),
@@ -1917,10 +1929,12 @@ const dispatchTool = async (request: CallToolRequest, opts: ServerOptions = {}):
         skippedFramesNote(unchecked) +
         widgetViewNote(result.widget) +
         (recheck?.note ?? '') +
-        note
+        note +
+        ' ' +
+        judgeUnsettledNote(judgeMode, payload.unsettled)
 
       const response: ToolResponse = {
-        structuredContent: scanCard({ url, summary: shownSummary, issues: sortedIssues, page: capIssues, offset: pageOffset, nextOffset, issuesTotal, framework: payload.framework, level: scanLevel(controls), ...(filtered ? { filters: controlsList(controls), pageSummary: mergedSummary } : {}), ...(suppressed ? { suppressed } : {}), skippedFrames: unchecked, at: new Date().toISOString() }),
+        structuredContent: scanCard({ url, summary: shownSummary, issues: sortedIssues, page: capIssues, offset: pageOffset, nextOffset, issuesTotal, judge: judgeMode, unsettled: payload.unsettled, framework: payload.framework, level: scanLevel(controls), ...(filtered ? { filters: controlsList(controls), pageSummary: mergedSummary } : {}), ...(suppressed ? { suppressed } : {}), skippedFrames: unchecked, at: new Date().toISOString() }),
         content: [
           { type: 'text', text: summary },
           renderFindings(
@@ -2449,7 +2463,7 @@ const dispatchTool = async (request: CallToolRequest, opts: ServerOptions = {}):
     try {
       const res = await fetch(`${API_URL}/cli/audit`, {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` },
+        headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}`, ...hostedProofHeader(opts.remote) },
         // `tunnel` is non-null only for a URL on the pinned relay origin, so the
         // secret can never ride along to any other host.
         body: JSON.stringify({ url, includeAgent: Boolean(args?.includeAgent), ...(tunnel ? { tunnelSecret: tunnel.secret } : {}) }),
@@ -2503,7 +2517,7 @@ const dispatchTool = async (request: CallToolRequest, opts: ServerOptions = {}):
 
     try {
       const res = await fetch(`${API_URL}/cli/audit/${encodeURIComponent(String(id))}`, {
-        headers: { Authorization: `Bearer ${token}` },
+        headers: { Authorization: `Bearer ${token}`, ...hostedProofHeader(opts.remote) },
       })
       if (res.status === 429) {
         return toolError('get_audit is rate-limited. Wait and retry.')
@@ -2635,6 +2649,8 @@ const dispatchTool = async (request: CallToolRequest, opts: ServerOptions = {}):
       const flowBadSelectors = new Set<string>()
       const flowEngines = new Map<string, string>()
       const flowJudged = new Set<string>()
+      let flowUnsettledCount = 0
+      const flowUnsettledWcag = new Set<string>()
       const flowFacts: Record<string, ElementFacts> = {}
       const flowSetup: InteractionOutcome[] = []
       let flowSetupPending = flowStepParse.steps.length > 0
@@ -2655,6 +2671,7 @@ const dispatchTool = async (request: CallToolRequest, opts: ServerOptions = {}):
       let scannedCount = 0
       // The judge must finish inside the hosted deadline (see judgeWithin).
       const flowJudge = opts.remote ? judgeWithin(judgeFor(opts), startedAt + (opts.scanPageDeadlineMs ?? HOSTED_CALL_DEADLINE_MS) - JUDGE_DEADLINE_MARGIN_MS) : judgeFor(opts)
+      const flowJudgeMode: 'on' | 'off' = flowJudge ? 'on' : 'off'
 
       // One page's work. It returns its outcome and only the loop records it:
       // work abandoned at the deadline keeps running until the session closes,
@@ -2732,6 +2749,8 @@ const dispatchTool = async (request: CallToolRequest, opts: ServerOptions = {}):
               }
               for (const i of r.issues) flowEngines.set(i.id, i.source)
               for (const j of r.judged ?? []) flowJudged.add(j.id)
+              flowUnsettledCount += r.unsettled?.count ?? 0
+              for (const c of r.unsettled?.wcag ?? []) flowUnsettledWcag.add(c)
             }
             const withSource = (list: typeof r.issues) => list.map((i) => (pointers[i.selector] ? { ...i, source: pointers[i.selector] } : i))
             return { requested: target, status: 'scanned', finalUrl, issues: withSource(r.issues), hidden: drop, skippedFrames: skippedFrames(r.engineWarnings), record }
@@ -2798,15 +2817,20 @@ const dispatchTool = async (request: CallToolRequest, opts: ServerOptions = {}):
       // which pages it appeared on. 
       const shown = (o: PageOutcome): any[] => (o.issues ?? []).filter((i) => !o.hidden?.has(i.id))
       const dedupAcrossPages = (issuesOf: (o: PageOutcome) => any[]) => {
-        const map = new Map<string, any & { foundOn: string[] }>()
+        const map = new Map<string, any & { foundOn: string[]; messageByPage?: Record<string, string> }>()
         for (const pr of scannedPages) {
+          const url = pr.finalUrl!
           for (const issue of issuesOf(pr)) {
             const k = `${issue.type}::${issue.selector}::${issue.wcag}`
             const existing = map.get(k)
             if (existing) {
-              if (!existing.foundOn.includes(pr.finalUrl!)) existing.foundOn.push(pr.finalUrl!)
+              if (!existing.foundOn.includes(url)) existing.foundOn.push(url)
+              if (issue.message !== existing.message) {
+                if (!existing.messageByPage) existing.messageByPage = { [existing.foundOn[0]!]: existing.message }
+                existing.messageByPage[url] ??= issue.message
+              }
             } else {
-              map.set(k, { ...projectIssue(issue), foundOn: [pr.finalUrl!] })
+              map.set(k, { ...projectIssue(issue), foundOn: [url] })
             }
           }
         }
@@ -2838,6 +2862,7 @@ const dispatchTool = async (request: CallToolRequest, opts: ServerOptions = {}):
       const [capIssues, typesRescued] = pageStratified(collapsedIssues.list, flowOffset, RESULT_CAP)
       const issuesTruncated = collapsedIssues.list.length > RESULT_CAP
       const flowNextOffset = flowOffset + RESULT_CAP < collapsedIssues.list.length ? flowOffset + RESULT_CAP : null
+      const flowUnsettled = { count: flowUnsettledCount, wcag: [...flowUnsettledWcag].sort() }
 
       const payload = {
         kind: 'flow' as const,
@@ -2869,6 +2894,8 @@ const dispatchTool = async (request: CallToolRequest, opts: ServerOptions = {}):
         ...(flowSuppressed ? { suppressed: flowSuppressed } : {}),
         issueEntries: collapsedIssues.list.length,
         issuesTotal: unique.length,
+        judge: flowJudgeMode,
+        unsettled: flowUnsettled,
         ...(collapsedGroups > 0
           ? { counts: 'summary.uniqueIssues and issuesTotal count every element. issues[] holds issueEntries entries: an entry with `count` stands for that many elements of one rule with one fix (see `examples`, `expand`).' }
           : {}),
@@ -2889,11 +2916,19 @@ const dispatchTool = async (request: CallToolRequest, opts: ServerOptions = {}):
           droppedPages.map((o) => `- ${o.requested} — ${o.status}: ${o.reason ?? 'no detail'}`).join('\n')
         : ''
 
-      const renderLine = (i: any) =>
-        (i.count
-          ? `[${i.impact}] WCAG ${i.wcag} — ${i.message} (×${i.count} elements)\n  Examples: ${(i.examples ?? []).join(' | ')}\n  ${i.expand ?? ''}`
-          : `[${i.impact}] WCAG ${i.wcag} — ${i.message}\n  Selector: ${i.selector}`) +
-        `\n  Found on: ${(i.foundOn ?? []).join(', ')}`
+      const renderLine = (i: any) => {
+        const foundOn: string[] = i.foundOn ?? []
+        const perPage: Record<string, string> | undefined = i.messageByPage
+        const foundOnText = perPage
+          ? `\n  Found on:\n${foundOn.map((u) => `    - ${u} — ${perPage[u] ?? i.message}`).join('\n')}`
+          : `\n  Found on: ${foundOn.join(', ')}`
+        return (
+          (i.count
+            ? `[${i.impact}] WCAG ${i.wcag} — ${i.message} (×${i.count} elements)\n  Examples: ${(i.examples ?? []).join(' | ')}\n  ${i.expand ?? ''}`
+            : `[${i.impact}] WCAG ${i.wcag} — ${i.message}\n  Selector: ${i.selector}`) +
+          foundOnText
+        )
+      }
 
       const findingsBlock = renderFindings(
         flowControls,
@@ -2933,6 +2968,7 @@ const dispatchTool = async (request: CallToolRequest, opts: ServerOptions = {}):
               `Pages scanned: ${scannedPages.length}\n` +
               (droppedPages.length > 0 ? `Pages dropped: ${droppedPages.length} (see below)\n` : '') +
               `Unique high-confidence issues: ${unique.length}${isFiltered(flowControls) ? describeControls(flowControls) : ''}${flowSuppressed ? `.${suppressedNote(flowSuppressed)}` : ''}\n` +
+              `${judgeUnsettledNote(flowJudgeMode, flowUnsettled)}\n` +
               (isFiltered(flowControls)
                 ? `Whole flow, before filters: ${allUnique.length} unique issue(s), that is the total to report (\`summary\` counts the filtered set, \`pageSummary\` the whole flow).\n`
                 : '') +
@@ -3044,7 +3080,7 @@ const dispatchTool = async (request: CallToolRequest, opts: ServerOptions = {}):
       let res = await fetch(`${API_URL}/cli/ai-fix`, {
         method: 'POST',
         headers: token
-          ? { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` }
+          ? { 'Content-Type': 'application/json', Authorization: `Bearer ${token}`, ...hostedProofHeader(opts.remote) }
           : { 'Content-Type': 'application/json' },
         body: relayBody,
       })
@@ -3180,7 +3216,7 @@ const dispatchTool = async (request: CallToolRequest, opts: ServerOptions = {}):
       try {
         res = await fetch(`${API_URL}/cli/visual-audit`, {
           method: 'POST',
-          headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` },
+          headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}`, ...hostedProofHeader(opts.remote) },
           body: JSON.stringify({
             screenshot, platform: 'web',
             screenName: url,

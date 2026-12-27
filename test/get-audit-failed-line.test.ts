@@ -3,6 +3,7 @@
  * in a full stop, and get_audit appended another — "…its URL and secret..
  * Steps: …". Drives the real createServer({ remote: true }) with fetch stubbed.
  */
+import './setup.ts'
 import assert from 'node:assert/strict'
 import { afterEach, test } from 'node:test'
 

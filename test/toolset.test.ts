@@ -13,6 +13,7 @@
  * 4. A stale call for a hidden tool gets a sentence, not "Unknown tool".
  * 5. The CLI's `--tools` list and this one cannot drift apart.
  */
+import './setup.ts'
 import { existsSync, mkdtempSync, readFileSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'

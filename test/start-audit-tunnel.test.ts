@@ -6,6 +6,7 @@
  * Drives the real createServer({ remote: true }) with fetch stubbed, so this
  * pins what the tool actually sends to the API.
  */
+import './setup.ts'
 import assert from 'node:assert/strict'
 import { afterEach, test } from 'node:test'
 

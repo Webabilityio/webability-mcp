@@ -9,6 +9,7 @@
  * Structural, because the alternative is a real browser and a real relay per
  * assertion. What is pinned is the wiring, which is exactly what broke.
  */
+import './setup.ts'
 import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
 import { test } from 'node:test'

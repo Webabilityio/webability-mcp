@@ -3,6 +3,7 @@
  * fiber tree → `source` on the issue; `format: "compact"` prints the pointer;
  * `scan_html` runs in-process by default and still offers the browser engine.
  */
+import './setup.ts'
 import assert from 'node:assert/strict'
 import { createServer as createHttp } from 'node:http'
 import { mkdtempSync } from 'node:fs'

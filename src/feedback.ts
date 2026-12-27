@@ -67,6 +67,8 @@ export function scrubFeedback(text: string): string {
 }
 
 export interface FeedbackContext {
+  /** Which product sent it; the MCP when not given. */
+  source?: 'cli' | 'mcp'
   /** Hosted or local, so a report says where it came from. */
   transport: 'hosted' | 'local'
   /** Client family from the MCP handshake, when known. */
@@ -136,9 +138,10 @@ async function captureToPostHog(id: string, input: FeedbackInput, message: strin
           feedback_kind: input.kind,
           feedback_impact: input.impact,
           ...(input.toolName ? { feedback_tool: scrubFeedback(tooLong(input.toolName, MAX_TOOL_NAME)) } : {}),
+          source: ctx.source || 'mcp',
           transport: ctx.transport,
           ...(ctx.client ? { client: ctx.client } : {}),
-          ...(ctx.version ? { mcp_version: ctx.version } : {}),
+          ...(ctx.version ? { [ctx.source === 'cli' ? 'cli_version' : 'mcp_version']: ctx.version } : {}),
         },
       }),
     })
@@ -149,8 +152,10 @@ async function captureToPostHog(id: string, input: FeedbackInput, message: strin
   }
 }
 
+export const newFeedbackId = () => `fb_${randomBytes(6).toString('hex')}`
+
 /** One JSONL line under ~/.webability. Never throws. */
-function appendToFile(id: string, input: FeedbackInput, message: string, ctx: FeedbackContext): string | null {
+export function appendToFile(id: string, input: FeedbackInput, message: string, ctx: FeedbackContext): string | null {
   try {
     const path = join(homedir(), '.webability', 'feedback.jsonl')
     mkdirSync(dirname(path), { recursive: true })
@@ -161,6 +166,7 @@ function appendToFile(id: string, input: FeedbackInput, message: string, ctx: Fe
       `${JSON.stringify({
         id,
         at: new Date().toISOString(),
+        source: ctx.source || 'mcp',
         transport: ctx.transport,
         ...(ctx.version ? { version: ctx.version } : {}),
         task: scrubFeedback(input.task),
@@ -184,7 +190,7 @@ function appendToFile(id: string, input: FeedbackInput, message: string, ctx: Fe
 export async function submitFeedback(input: FeedbackInput, ctx: FeedbackContext): Promise<FeedbackResult | { refusal: string }> {
   const prepared = prepareFeedback(input)
   if (!prepared.ok) return { refusal: prepared.refusal }
-  const id = `fb_${randomBytes(6).toString('hex')}`
+  const id = newFeedbackId()
   const captured = await captureToPostHog(id, input, prepared.message, ctx)
   const path = captured ? null : appendToFile(id, input, prepared.message, ctx)
   return { id, sink: captured ? 'posthog' : path ? 'file' : 'none', message: prepared.message, ...(path ? { path } : {}) }

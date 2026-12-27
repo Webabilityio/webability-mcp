@@ -2,6 +2,7 @@
  * The two registry manifests repeat the version because their schemas require
  * it. MCP_VERSION is read from package.json, so it needs no check.
  */
+import './setup.ts'
 import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
 import { join } from 'node:path'

@@ -11,6 +11,7 @@
  * public mirror, where any `Webabilityio/<repo>` link that is not the mirror
  * itself is a leaked private name (scripts/mirror-scrub.mjs).
  */
+import './setup.ts'
 import assert from 'node:assert/strict'
 import { appendFileSync, chmodSync, mkdtempSync, readFileSync, statSync } from 'node:fs'
 import { tmpdir } from 'node:os'

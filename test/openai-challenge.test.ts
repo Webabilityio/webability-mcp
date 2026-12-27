@@ -3,6 +3,7 @@
  * return exactly the token from OPENAI_APPS_CHALLENGE_TOKEN as text/plain, and
  * 404 when it is unset.
  */
+import './setup.ts'
 import { test, before, after } from 'node:test'
 import assert from 'node:assert/strict'
 import { spawn, type ChildProcess } from 'node:child_process'

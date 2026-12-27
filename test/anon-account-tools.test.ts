@@ -10,6 +10,7 @@
  *
  * Spawns the real HTTP entry against a mock platform API. No network.
  */
+import './setup.ts'
 import assert from 'node:assert/strict'
 import { spawn, type ChildProcess } from 'node:child_process'
 import { createServer as createHttp, type Server } from 'node:http'

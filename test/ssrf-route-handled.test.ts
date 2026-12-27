@@ -7,6 +7,7 @@
  * Playwright rejection. It is aborted first, so nothing leaves the machine.
  * Needs Chromium, like the other mcp scan tests.
  */
+import './setup.ts'
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
 

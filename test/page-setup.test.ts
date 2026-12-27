@@ -12,6 +12,7 @@
  * the ORDER — cookies on the context before the first navigation, steps after
  * the load and before any detector.
  */
+import './setup.ts'
 import { mkdtempSync, rmSync } from 'node:fs'
 import { createServer as createHttpServer, type Server } from 'node:http'
 import { tmpdir } from 'node:os'

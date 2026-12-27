@@ -5,6 +5,7 @@
  * Baseline and current can each be a scan_history id (local only) so the tool
  * is testable without a browser; `url` scans live for the current side.
  */
+import './setup.ts'
 import assert from 'node:assert/strict'
 import { mkdtempSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'

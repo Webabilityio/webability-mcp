@@ -11,6 +11,7 @@
  * answers nothing, so no request here reaches a real service. Readiness is the
  * process's own "listening on" line, not a poll interval.
  */
+import './setup.ts'
 import assert from 'node:assert/strict'
 import { spawn, type ChildProcess } from 'node:child_process'
 import { createServer } from 'node:http'

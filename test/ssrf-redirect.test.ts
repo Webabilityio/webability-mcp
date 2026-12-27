@@ -15,6 +15,7 @@
  *
  * Needs Chromium, like the other mcp scan tests (CI installs it).
  */
+import './setup.ts'
 import assert from 'node:assert/strict'
 import { createServer, Server } from 'node:http'
 import { AddressInfo } from 'node:net'

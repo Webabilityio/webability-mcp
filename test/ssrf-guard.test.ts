@@ -8,6 +8,7 @@
  * reason ("cannot resolve host"), and a PUBLIC IPv6 site — which a hosted scan
  * must be able to reach — refused outright.
  */
+import './setup.ts'
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
 

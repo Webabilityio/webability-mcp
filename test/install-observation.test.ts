@@ -1,4 +1,5 @@
 process.env.WEBABILITY_SCAN_TELEMETRY = 'off'
+import './setup.ts'
 import assert from 'node:assert/strict'
 import { createServer, Server } from 'node:http'
 import { AddressInfo } from 'node:net'

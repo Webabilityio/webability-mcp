@@ -13,6 +13,7 @@
  * Offline: real src/http.ts against a mock platform API, plus in-process unit
  * assertions on the pure helpers.
  */
+import './setup.ts'
 import assert from 'node:assert/strict'
 import { spawn, type ChildProcess } from 'node:child_process'
 import { createServer } from 'node:http'

@@ -11,6 +11,7 @@
  * Structural, because reaching the real thing needs Playwright and a hosted
  * transport. What is pinned is the condition, which is what broke.
  */
+import './setup.ts'
 import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
 import { test } from 'node:test'

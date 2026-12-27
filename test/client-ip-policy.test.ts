@@ -7,6 +7,7 @@
  * statement is generated from the same parsing `clientIp` uses, so it cannot
  * drift from the decision it describes.
  */
+import './setup.ts'
 import assert from 'node:assert/strict'
 import { spawn, type ChildProcess } from 'node:child_process'
 import { createServer } from 'node:net'

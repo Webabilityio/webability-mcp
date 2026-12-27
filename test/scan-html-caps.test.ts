@@ -17,6 +17,7 @@
  * Payload shapes are the measured ones: span soup (element count), deep nests
  * (depth), and a normal component snippet that must keep working.
  */
+import './setup.ts'
 import assert from 'node:assert/strict'
 import { spawn, type ChildProcess } from 'node:child_process'
 import { createRequire } from 'node:module'
@@ -249,17 +250,38 @@ test('a normal component snippet still scans', async () => {
   assert.ok(r.issues.length >= 2, `expected findings, got ${r.issues.map((i) => i.type).join(',')}`)
 })
 
-test('deadline: a call waiting behind a slow scan is answered at its deadline, not at the end of the queue', async () => {
-  // The 120-span scan blocks for seconds; the second call's 250 ms budget
-  // expires meanwhile. The timer itself can only fire when the block yields, so
-  // the assertion is the return type plus the 24 s ceiling — never "at 250 ms".
-  const slow = fastScanHtml(spans(120))
-  const t0 = Date.now()
-  await assert.rejects(fastScanHtml(SMALL, { deadlineMs: 250 }), /did not finish within/)
-  const ms = Date.now() - t0
-  assert.ok(ms < SCAN_HTML_DEADLINE_MS, `a queued call must not outlive the default budget (took ${ms}ms)`)
-  const first = await slow
-  assert.ok(first.issues.length >= 1, 'the first scan must still complete normally')
+/**
+ * A busy engine without a slow scan: jobs posted to the engine thread are held
+ * until release(), so a slot stays taken exactly as long as the test needs.
+ */
+function holdEngine() {
+  const original = Worker.prototype.postMessage
+  const held: Array<() => void> = []
+  Worker.prototype.postMessage = function (this: Worker, ...args: Parameters<typeof original>) {
+    held.push(() => original.apply(this, args))
+  }
+  return {
+    held,
+    release() {
+      Worker.prototype.postMessage = original
+      for (const post of held.splice(0)) post()
+    },
+  }
+}
+
+test('deadline: a call waiting behind an unfinished scan is answered at its deadline, not at the end of the queue', async () => {
+  const engine = holdEngine()
+  try {
+    const running = fastScanHtml(SMALL)
+    // The scan ahead cannot finish before release(), so this settles only if the
+    // queued call's own deadline fires.
+    await assert.rejects(fastScanHtml(SMALL, { deadlineMs: 250 }), /did not finish within/)
+    engine.release()
+    const first = await running
+    assert.ok(first.issues.length >= 1, 'the first scan must still complete normally')
+  } finally {
+    engine.release()
+  }
 })
 
 test('deadline: a queued call whose caller gave up never reaches the engine thread', async () => {
@@ -277,12 +299,15 @@ test('deadline: a queued call whose caller gave up never reaches the engine thre
     return original.apply(this, args)
   }
   Worker.prototype.postMessage = count
+  const engine = holdEngine()
   try {
-    const slow = fastScanHtml(spans(120))
+    const running = fastScanHtml(SMALL)
     await assert.rejects(fastScanHtml(SMALL, { deadlineMs: 100 }), /did not finish within/)
-    await slow
+    engine.release()
+    await running
     assert.equal(posts, 1, `only the running scan may reach the engine thread, saw ${posts} dispatches`)
   } finally {
+    engine.release()
     Worker.prototype.postMessage = original
   }
 })
@@ -329,8 +354,9 @@ test('deadline: 24 s default, one second under scan_page hosted budget', () => {
 test('queue: past the cap the caller is told the server is busy, and the slot frees up', async () => {
   const previous = process.env.MCP_SCAN_HTML_MAX_QUEUE
   process.env.MCP_SCAN_HTML_MAX_QUEUE = '1'
+  const engine = holdEngine()
   try {
-    const slow = fastScanHtml(spans(120))
+    const running = fastScanHtml(SMALL)
     await assert.rejects(fastScanHtml(SMALL), (err: unknown) => {
       assert.ok(err instanceof ScanHtmlBusyError, `expected ScanHtmlBusyError, got ${(err as Error)?.name}`)
       assert.match(err.message, /busy/i)
@@ -338,12 +364,14 @@ test('queue: past the cap the caller is told the server is busy, and the slot fr
       assert.ok(err.retryAfterSeconds >= 1)
       return true
     })
-    const slowResult = await slow
-    assert.ok(slowResult.issues.length >= 1, 'the first scan must not be disturbed by the refusal')
+    engine.release()
+    const first = await running
+    assert.ok(first.issues.length >= 1, 'the first scan must not be disturbed by the refusal')
     // Slot released: the next call runs.
     const after = await fastScanHtml(SMALL)
     assert.ok(after.issues.length >= 2)
   } finally {
+    engine.release()
     if (previous === undefined) delete process.env.MCP_SCAN_HTML_MAX_QUEUE
     else process.env.MCP_SCAN_HTML_MAX_QUEUE = previous
   }
@@ -352,19 +380,20 @@ test('queue: past the cap the caller is told the server is busy, and the slot fr
 test('queue: the busy state reaches the caller as a tool result, not a hang', async () => {
   const previous = process.env.MCP_SCAN_HTML_MAX_QUEUE
   process.env.MCP_SCAN_HTML_MAX_QUEUE = '1'
+  const client = await connect()
+  const engine = holdEngine()
   try {
-    const client = await connect()
-    const [a, b] = await Promise.allSettled([
-      client.callTool({ name: 'scan_html', arguments: { html: spans(120) } }),
-      client.callTool({ name: 'scan_html', arguments: { html: SMALL } }),
-    ])
-    const results = [a, b].filter((r): r is PromiseFulfilledResult<any> => r.status === 'fulfilled').map((r) => r.value)
-    assert.equal(results.length, 2, 'both calls must be answered — the queued call must not hang')
-    const busy = results.filter((r) => r.isError && /busy|retry in/i.test(text(r)))
-    assert.equal(busy.length, 1, `expected exactly one busy result, got: ${results.map((r) => text(r).slice(0, 80)).join(' | ')}`)
-    assert.ok(results.some((r) => !r.isError), 'the other call must still scan')
+    const running = client.callTool({ name: 'scan_html', arguments: { html: SMALL } })
+    // Answered while the first call still holds the engine: it must not hang behind it.
+    const busy = await client.callTool({ name: 'scan_html', arguments: { html: SMALL } })
+    assert.equal(busy.isError, true)
+    assert.match(text(busy), /busy|retry in/i)
+    engine.release()
+    const first = await running
+    assert.ok(!first.isError, `the other call must still scan: ${text(first).slice(0, 80)}`)
     await client.close()
   } finally {
+    engine.release()
     if (previous === undefined) delete process.env.MCP_SCAN_HTML_MAX_QUEUE
     else process.env.MCP_SCAN_HTML_MAX_QUEUE = previous
   }
@@ -544,7 +573,8 @@ test('queue: the snapshot the edge reads reports full at the cap, with a bounded
   process.env.MCP_SCAN_HTML_MAX_QUEUE = '1'
   try {
     assert.equal(scanHtmlQueue().full, false, 'an idle engine is not full')
-    const slow = fastScanHtml(spans(200))
+    const engine = holdEngine()
+    const running = fastScanHtml(SMALL)
     try {
       const busy = scanHtmlQueue()
       assert.equal(busy.depth, 1)
@@ -552,7 +582,8 @@ test('queue: the snapshot the edge reads reports full at the cap, with a bounded
       assert.equal(busy.full, true)
       assert.ok(busy.retryAfterSeconds >= 1 && busy.retryAfterSeconds <= 30, `bounded wait, got ${busy.retryAfterSeconds}`)
     } finally {
-      await slow
+      engine.release()
+      await running
     }
     assert.equal(scanHtmlQueue().full, false, 'the slot is released with the work')
   } finally {
@@ -569,11 +600,16 @@ test('retry hint: a busy call and a timed-out call both report when to come back
   const busyWaits: number[] = []
   try {
     const client = await connect(createServer({ remote: true, onScanHtmlRetry: (s) => busyWaits.push(s) }))
-    const occupying = fastScanHtml(spans(200))
-    const busy = await client.callTool({ name: 'scan_html', arguments: { html: SMALL } })
-    assert.equal(asReply(busy).isError, true)
-    assert.match(text(busy), /busy/i)
-    await occupying
+    const engine = holdEngine()
+    const occupying = fastScanHtml(SMALL)
+    try {
+      const busy = await client.callTool({ name: 'scan_html', arguments: { html: SMALL } })
+      assert.equal(asReply(busy).isError, true)
+      assert.match(text(busy), /busy/i)
+    } finally {
+      engine.release()
+      await occupying
+    }
     await client.close()
     assert.equal(busyWaits.length, 1, `one retry hint for one refused call, got ${busyWaits.length}`)
     assert.ok(busyWaits[0] >= 1)

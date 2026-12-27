@@ -8,6 +8,7 @@ process.env.WEBABILITY_SCAN_LOG = 'off'
 // No judge: the default local install without a key. A needsReview finding is then dropped, never judged.
 process.env.WEBABILITY_JUDGE = 'off'
 
+import './setup.ts'
 import assert from 'node:assert/strict'
 import { createServer as createHttpServer, type Server as HttpServer } from 'node:http'
 import { after, before, test } from 'node:test'

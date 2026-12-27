@@ -563,6 +563,9 @@ async function handleRequest(req: IncomingMessage, res: ServerResponse): Promise
       }
     }
 
+    // `webability feedback` names itself here, so its report is not filed as an MCP one.
+    const cliVersion = /^webability-cli\/(\d+\.\d+\.\d+[\w.-]{0,32})$/.exec(req.headers['user-agent'] || '')?.[1]
+
     // /mcp/apps (ChatGPT) declares per-tool securitySchemes and answers an
     // anonymous account-tool call with an isError + www_authenticate challenge.
     const server = createServer({
@@ -571,6 +574,7 @@ async function handleRequest(req: IncomingMessage, res: ServerResponse): Promise
       anonymous,
       operator,
       appsAuth: appsPath,
+      ...(cliVersion ? { cliVersion } : {}),
       ...(toolset ? { toolset } : {}),
       // A scan_html cut at its deadline is a tool error in a 200 response — the
       // right status for a tool that failed, and no place for a header that

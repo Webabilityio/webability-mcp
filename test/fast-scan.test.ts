@@ -4,6 +4,7 @@
  * seconds. Visual-tier rules (contrast, target size, focus) need real layout,
  * so they are dropped and the count is reported, never silently.
  */
+import './setup.ts'
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
 

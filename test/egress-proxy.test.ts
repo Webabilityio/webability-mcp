@@ -4,6 +4,7 @@
  * it refuses any destination that resolves to a private address. Driven with
  * raw sockets: no browser needed.
  */
+import './setup.ts'
 import assert from 'node:assert/strict'
 import { createServer, request, Server } from 'node:http'
 import { AddressInfo, connect } from 'node:net'

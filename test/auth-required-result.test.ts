@@ -6,6 +6,7 @@
  * telemetry event is ok:false with error "auth_required"; every tool stays in
  * tools/list.
  */
+import './setup.ts'
 import { mkdtempSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'

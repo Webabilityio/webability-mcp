@@ -8,6 +8,7 @@
  * Drives the real createServer with fetch stubbed, so this pins exactly what
  * each tool sends to the platform API.
  */
+import './setup.ts'
 import assert from 'node:assert/strict'
 import { afterEach, test } from 'node:test'
 

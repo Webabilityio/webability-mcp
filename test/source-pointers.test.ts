@@ -4,6 +4,7 @@
  * dev builds (`__vueParentComponent.type.__file`) in the live DOM, in ONE
  * page.evaluate. Falls back to a token grep of `sourceRoot` (find_source).
  */
+import './setup.ts'
 import assert from 'node:assert/strict'
 import { mkdtempSync, mkdirSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'

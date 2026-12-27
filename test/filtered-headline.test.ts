@@ -5,6 +5,7 @@
  * set leads; the page-wide total is a secondary clause and a separate
  * `pageSummary` field.
  */
+import './setup.ts'
 import assert from 'node:assert/strict'
 import { after, before, test } from 'node:test'
 

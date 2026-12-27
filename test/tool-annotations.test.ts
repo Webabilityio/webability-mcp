@@ -5,6 +5,7 @@
  * no hints is treated as "may write, may destroy" and fails review.
  * Drives the real tools/list on both transports.
  */
+import './setup.ts'
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
 

@@ -9,6 +9,7 @@
  *
  * In-process server (no browser needed on this path — validation returns first).
  */
+import './setup.ts'
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
 

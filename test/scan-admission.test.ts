@@ -6,6 +6,7 @@
  * the inline script holds its page open long enough to overlap the others.
  * Needs Chromium, like the other mcp scan tests.
  */
+import './setup.ts'
 import assert from 'node:assert/strict'
 import { spawn, type ChildProcess } from 'node:child_process'
 import { createServer, type Server } from 'node:http'

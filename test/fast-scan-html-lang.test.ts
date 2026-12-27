@@ -1,4 +1,5 @@
 /** scan_html (jsdom has no innerText): a page with no <html lang> still gets its real language from the content. */
+import './setup.ts'
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
 

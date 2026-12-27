@@ -3,6 +3,7 @@
  * functionality buckets, the ByFunctions shape, and the empty-suggestedValue
  * guard (an accessible-name fix with an empty value would DELETE the name).
  */
+import './setup.ts'
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
 

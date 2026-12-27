@@ -77,6 +77,10 @@ export type ScanCard = {
   level: 'A' | 'AA' | 'AAA'
   summary: Summary
   issuesTotal: number
+  /** Whether the AI judge was configured for this scan. */
+  judge?: 'on' | 'off'
+  /** Undecided findings dropped with no verdict; not counted in `summary`. */
+  unsettled?: { count: number; wcag: string[] }
   framework?: string
   /** Active output controls; summary and topIssues then describe only the matching subset. */
   filters?: string
@@ -136,7 +140,7 @@ function cardIssue(i: Finding, maxExamples = Infinity, selectorChars = Infinity)
   }
 }
 
-export function scanCard(p: { url: string; summary: Summary; issues: readonly Finding[]; page: readonly Finding[]; offset: number; nextOffset: number | null; issuesTotal: number; framework?: string; level?: 'A' | 'AA' | 'AAA'; filters?: string; pageSummary?: Summary; suppressed?: SuppressedReport; skippedFrames?: string[]; at?: string }): ScanCard {
+export function scanCard(p: { url: string; summary: Summary; issues: readonly Finding[]; page: readonly Finding[]; offset: number; nextOffset: number | null; issuesTotal: number; judge?: 'on' | 'off'; unsettled?: { count: number; wcag: string[] }; framework?: string; level?: 'A' | 'AA' | 'AAA'; filters?: string; pageSummary?: Summary; suppressed?: SuppressedReport; skippedFrames?: string[]; at?: string }): ScanCard {
   return {
     kind: 'scan',
     ...(p.at ? { at: p.at } : {}),
@@ -144,6 +148,8 @@ export function scanCard(p: { url: string; summary: Summary; issues: readonly Fi
     level: p.level ?? 'AA',
     summary: { total: p.summary.total, critical: p.summary.critical, serious: p.summary.serious, moderate: p.summary.moderate, minor: p.summary.minor },
     issuesTotal: p.issuesTotal,
+    ...(p.judge ? { judge: p.judge } : {}),
+    ...(p.unsettled ? { unsettled: { count: p.unsettled.count, wcag: [...p.unsettled.wcag] } } : {}),
     ...(p.framework && p.framework !== 'unknown' ? { framework: p.framework } : {}),
     ...(p.filters ? { filters: p.filters, pageTotal: (p.pageSummary ?? p.summary).total } : {}),
     topIssues: p.issues.slice(0, TOP_ISSUES).map((i) => cardIssue(i, TOP_EXAMPLES, 120)),

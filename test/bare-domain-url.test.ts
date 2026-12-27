@@ -7,6 +7,7 @@
  * added https://) ever ran. Normalising first must NOT open a hole: bare
  * localhost / loopback / metadata addresses are still refused.
  */
+import './setup.ts'
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
 
