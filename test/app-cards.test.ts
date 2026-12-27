@@ -22,7 +22,7 @@ import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js'
 import { JSDOM } from 'jsdom'
 
 import { createServer } from '../src/server.ts'
-import { CARD_MIME_TYPE, CARD_RESOURCE_URI, cardHtml, scanCard, verifyCard } from '../src/appCards.ts'
+import { CARD_MIME_TYPE, CARD_RESOURCE_URI, cardHtml, scanCard as buildScanCard, verifyCard } from '../src/appCards.ts'
 
 async function connect(remote = false) {
   const [c, s] = InMemoryTransport.createLinkedPair()
@@ -104,6 +104,9 @@ test('card HTML is self-contained and speaks the ui/* bridge', () => {
   // Host theme variables first, brand colours only as fallbacks.
   assert.match(html, /var\(--color-text-primary,\s*#020817\)/i)
 })
+
+/** A card for a one-page result: the listed page is the whole list. */
+const scanCard = (p: Omit<Parameters<typeof buildScanCard>[0], 'page' | 'offset' | 'nextOffset'>) => buildScanCard({ ...p, page: p.issues, offset: 0, nextOffset: null })
 
 const ISSUE = (n: number, impact: string) => ({
   id: `i${n}`,

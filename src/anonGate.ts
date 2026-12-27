@@ -162,6 +162,11 @@ export function createAnonLimiter(now: () => number = Date.now) {
       b.n += cost
       return { ok: b.n <= limit, retryAfterS: Math.max(0, Math.ceil((b.resetAt - t) / 1000)), resetAt: b.resetAt }
     },
+    /** Give back the charge of a call that was then refused for a reason other than this budget. */
+    refund(key: string, cost = 1): void {
+      const b = buckets.get(key)
+      if (b) b.n = Math.max(0, b.n - cost)
+    },
     /** Would the NEXT allow() for this key be refused? Counts nothing. */
     full(key: string, limit: number): AnonGateResult {
       const t = now()

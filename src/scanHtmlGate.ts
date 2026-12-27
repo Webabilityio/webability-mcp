@@ -21,7 +21,7 @@ export interface QueueSnapshot {
  * Whether the body calls scan_html in a way that needs the engine thread.
  * engine:"browser" scans run their own page, so they are not refused here.
  */
-function scanHtmlNeedsEngine(body: unknown): boolean {
+export function scanHtmlNeedsEngine(body: unknown): boolean {
   return calledTools(body).some((call) => {
     if (call.name !== 'scan_html') return false
     const args = call.args
@@ -49,7 +49,7 @@ function answerable(body: unknown): { id: unknown; method?: unknown }[] {
  * behavior and surfaces a non-200 as a dead connector rather than a message the
  * model can read.
  */
-function busyResponse(body: unknown, text: string, retryAfterSeconds: number, apps: boolean): unknown {
+export function busyResponse(body: unknown, text: string, retryAfterSeconds: number, apps: boolean): unknown {
   const error = { code: -32002, message: text, data: { retryAfterSeconds } }
   const replies = answerable(body).map((m) =>
     apps && m.method === 'tools/call'

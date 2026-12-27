@@ -4,6 +4,7 @@
  * spot instead of eight.
  */
 import { schemeForBareUrl } from './publicUrl.js'
+import { AsyncLocalStorage } from 'node:async_hooks'
 import { readFileSync } from 'node:fs'
 import { createRequire } from 'node:module'
 import { dirname, join } from 'node:path'
@@ -173,6 +174,25 @@ function hostedEgressProxy(): Promise<EgressProxySettings> {
   return hostedEgress.then((p) => p.settings)
 }
 
+const callLimit = new AsyncLocalStorage<{ signal: AbortSignal; cut: boolean }>()
+
+/**
+ * Run one tool call with a time limit on its browsers. At `ms` every session it
+ * opened is closed, so a page that never answers rejects instead of hanging.
+ * `cut` says that happened: whatever `work` returned came from a closed page.
+ */
+export async function withBrowserDeadline<T>(ms: number, work: () => Promise<T>): Promise<{ value: T; cut: boolean }> {
+  const stop = new AbortController()
+  const limit = { signal: stop.signal, cut: false }
+  const timer = setTimeout(() => stop.abort(), ms)
+  try {
+    const value = await callLimit.run(limit, work)
+    return { value, cut: limit.cut }
+  } finally {
+    clearTimeout(timer)
+  }
+}
+
 /**
  * `egress` gives a hosted (remote) context its proxy. Every connection the
  * hosted browser makes goes through it, so a redirect hop into a private
@@ -237,6 +257,17 @@ export function createSessionOpener(launch: (o: LaunchOptions) => Promise<any>, 
     }
     let http2Disabled = false
     let closed = false
+
+    const limit = callLimit.getStore()
+    if (limit) {
+      const cut = () => {
+        if (closed) return
+        limit.cut = true
+        void session.close()
+      }
+      if (limit.signal.aborted) cut()
+      else limit.signal.addEventListener('abort', cut, { once: true })
+    }
     return session
   }
 }

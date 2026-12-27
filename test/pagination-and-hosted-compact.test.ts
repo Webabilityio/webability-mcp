@@ -101,3 +101,43 @@ test('implicit compact output still respects the inline budget; explicit compact
   const explicit = renderFindingsBlock(parseOutputControls({ format: 'compact' }, { hosted: true }), { summary: { total: 50 }, issues: items }, lists)
   assert.ok(explicit.text.length > INLINE_BUDGET, 'explicit compact stays unbounded')
 })
+
+// DEV-2151: a host such as Claude Code shows the model structuredContent only,
+// so the whole list must be readable from it, not just the card's top six.
+for (const format of ['json', 'compact'] as const) {
+  test(`${format}: structuredContent pages every entry exactly once`, async () => {
+    const [c, s] = InMemoryTransport.createLinkedPair()
+    const client = new Client({ name: 'test', version: '1' }, { capabilities: {} })
+    await Promise.all([createServer({}).connect(s), client.connect(c)])
+    await client.listTools() // the client then validates structuredContent against the output schema
+
+    const walked: any[] = []
+    let offset: number | null = 0
+    let total = 0
+    let pages = 0
+    while (offset !== null) {
+      const r: any = await client.callTool({ name: 'scan_page', arguments: { url, format, offset } }, undefined, { timeout: 180_000 })
+      const card = r.structuredContent
+      assert.ok(Array.isArray(card.issues), `structuredContent has no issues list (keys: ${Object.keys(card).join(', ')})`)
+      assert.equal(card.offset, offset)
+      if (format === 'json') {
+        const body = JSON.parse((r.content as any[]).map((x) => x.text).join('\n').match(/```json\n([\s\S]*)\n```/)![1]!)
+        const key = (i: any) => `${i.type}|${i.count > 1 ? i.examples[0] : i.selector}`
+        assert.deepEqual(card.issues.map(key), body.issues.map(key), 'same page as the text block')
+        assert.equal(card.nextOffset, body.nextOffset)
+        assert.equal(card.issues.length, body.issuesReturned)
+      }
+      for (const i of card.issues) assert.equal(i.html, undefined)
+      walked.push(...card.issues)
+      total = card.issuesTotal
+      offset = card.nextOffset
+      pages++
+    }
+    await client.close()
+
+    assert.ok(pages > 1, 'fixture needs more than one page')
+    assert.equal(walked.reduce((n, i) => n + (i.count ?? 1), 0), total, 'every element is counted once')
+    const keys = walked.map((i) => `${i.type}|${i.count > 1 ? i.examples[0] : i.selector}`)
+    assert.equal(new Set(keys).size, keys.length, 'no entry repeats')
+  })
+}

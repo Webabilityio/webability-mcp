@@ -137,6 +137,24 @@ const WIDGET_VIEW_SCHEMA = {
   required: ['view', 'mode', 'blocked', 'visitorVerified'],
 }
 
+/** One scan card row. `selector` and `examples` are mutually exclusive by
+ *  construction; a collapsed row is the only one with `count`. */
+const CARD_ISSUES_SCHEMA = {
+  type: 'array',
+  items: {
+    type: 'object',
+    properties: {
+      type: { type: 'string' },
+      wcag: { type: 'string' },
+      impact: { type: 'string' },
+      selector: { type: 'string' },
+      examples: { type: 'array', items: { type: 'string' } },
+      message: { type: 'string' },
+      count: { type: 'number' },
+    },
+  },
+}
+
 /**
  * scan_page's `structuredContent`: `scanCard()` in appCards.ts. `at` is stamped
  * by the one call site in server.ts; `framework` is present only when the
@@ -157,28 +175,15 @@ export const SCAN_CARD_SCHEMA: ObjectSchema = {
         framework: { type: 'string' },
         filters: { type: 'string' },
         pageTotal: { type: 'number' },
-        // `selector` and `examples` are mutually exclusive by construction; a
-        // collapsed row is the only one with `count`.
-        topIssues: {
-          type: 'array',
-          items: {
-            type: 'object',
-            properties: {
-              type: { type: 'string' },
-              wcag: { type: 'string' },
-              impact: { type: 'string' },
-              selector: { type: 'string' },
-              examples: { type: 'array', items: { type: 'string' } },
-              message: { type: 'string' },
-              count: { type: 'number' },
-            },
-          },
-        },
+        topIssues: CARD_ISSUES_SCHEMA,
+        issues: CARD_ISSUES_SCHEMA,
+        offset: { type: 'number' },
+        nextOffset: { type: ['number', 'null'] },
         reportUrl: { type: 'string' },
         suppressed: SUPPRESSED_SCHEMA,
         skippedFrames: { type: 'array', items: { type: 'string' } },
       },
-      required: ['kind', 'at', 'url', 'level', 'summary', 'issuesTotal', 'topIssues', 'reportUrl'],
+      required: ['kind', 'at', 'url', 'level', 'summary', 'issuesTotal', 'topIssues', 'issues', 'offset', 'nextOffset', 'reportUrl'],
     },
     errorBranch(),
   ],
@@ -339,12 +344,15 @@ export const FLOW_SCAN_SCHEMA: ObjectSchema = {
         framework: { type: 'string' },
         filters: { type: 'string' },
         pageTotal: { type: 'number' },
-        topIssues: { type: 'array', items: { type: 'object' } },
+        topIssues: CARD_ISSUES_SCHEMA,
+        issues: CARD_ISSUES_SCHEMA,
+        offset: { type: 'number' },
+        nextOffset: { type: ['number', 'null'] },
         reportUrl: { type: 'string' },
         suppressed: SUPPRESSED_SCHEMA,
         skippedFrames: { type: 'array', items: { type: 'string' } },
       },
-      required: ['kind', 'at', 'url', 'level', 'summary', 'issuesTotal', 'topIssues', 'reportUrl'],
+      required: ['kind', 'at', 'url', 'level', 'summary', 'issuesTotal', 'topIssues', 'issues', 'offset', 'nextOffset', 'reportUrl'],
     },
     {
       properties: {
@@ -360,7 +368,7 @@ export const FLOW_SCAN_SCHEMA: ObjectSchema = {
               requested: { type: 'string' },
               status: {
                 type: 'string',
-                enum: ['scanned', 'nav_failed', 'scan_failed', 'redirected_duplicate', 'duplicate_request', 'skipped_cap', 'blocked', 'auth_redirect'],
+                enum: ['scanned', 'nav_failed', 'scan_failed', 'redirected_duplicate', 'duplicate_request', 'skipped_cap', 'skipped_time', 'blocked', 'auth_redirect'],
               },
               finalUrl: { type: 'string' },
               reason: { type: 'string' },

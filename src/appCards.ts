@@ -10,8 +10,9 @@
  * Hand-rolled rather than @modelcontextprotocol/ext-apps: its server helpers
  * need the v2 SDK, and the bridge is five messages.
  *
- * `structuredContent` is also shown to the model in ChatGPT, so the card data
- * stays small: counts and the top findings, never page HTML.
+ * `structuredContent` is also what the model reads in ChatGPT and Claude Code,
+ * so a scan card carries the counts, the top findings the card draws, and the
+ * same page of the issue list as the text block, in slim fields: never page HTML.
  */
 
 export const CARD_RESOURCE_URI = 'ui://webability/result-card.html'
@@ -86,13 +87,20 @@ export type ScanCard = {
    * to 3 `examples` and no `selector`, so one selector is never shown as if it
    * matched every element.
    */
-  topIssues: Array<{ type?: string; wcag?: string; impact?: string; selector?: string; examples?: string[]; message?: string; count?: number }>
+  topIssues: CardIssue[]
+  /** This page of the severity-sorted entry list, from `offset`. */
+  issues: CardIssue[]
+  offset: number
+  /** Pass as `offset` to read the next page; null on the last one. */
+  nextOffset: number | null
   reportUrl: string
   /** Issues the repo's own file hides; they are not in the counts above. */
   suppressed?: SuppressedReport
   /** Embedded frames axe could not check: with any, a zero is not a clean page. */
   skippedFrames?: string[]
 }
+
+type CardIssue = { type?: string; wcag?: string; impact?: string; selector?: string; examples?: string[]; message?: string; count?: number }
 
 export type VerifyCard = {
   kind: 'verify'
@@ -114,7 +122,21 @@ export type VerifyCard = {
 
 const clip = (s: unknown, n: number) => (typeof s === 'string' ? (s.length > n ? s.slice(0, n - 1) + '…' : s) : undefined)
 
-export function scanCard(p: { url: string; summary: Summary; issues: readonly Finding[]; issuesTotal: number; framework?: string; level?: 'A' | 'AA' | 'AAA'; filters?: string; pageSummary?: Summary; suppressed?: SuppressedReport; skippedFrames?: string[]; at?: string }): ScanCard {
+/** A selector is clipped only for the drawn rows: in `issues` the caller acts on it. */
+function cardIssue(i: Finding, maxExamples = Infinity, selectorChars = Infinity): CardIssue {
+  const many = typeof i.count === 'number' && i.count > 1
+  const examples = many ? (i.examples?.length ? i.examples : i.selector ? [i.selector] : []).slice(0, maxExamples).map((e) => clip(e, selectorChars)!) : []
+  return {
+    type: i.type,
+    wcag: i.wcag,
+    impact: i.impact,
+    ...(many ? { examples } : { selector: clip(i.selector, selectorChars) }),
+    message: clip(i.message, 160),
+    ...(many ? { count: i.count } : {}),
+  }
+}
+
+export function scanCard(p: { url: string; summary: Summary; issues: readonly Finding[]; page: readonly Finding[]; offset: number; nextOffset: number | null; issuesTotal: number; framework?: string; level?: 'A' | 'AA' | 'AAA'; filters?: string; pageSummary?: Summary; suppressed?: SuppressedReport; skippedFrames?: string[]; at?: string }): ScanCard {
   return {
     kind: 'scan',
     ...(p.at ? { at: p.at } : {}),
@@ -124,18 +146,10 @@ export function scanCard(p: { url: string; summary: Summary; issues: readonly Fi
     issuesTotal: p.issuesTotal,
     ...(p.framework && p.framework !== 'unknown' ? { framework: p.framework } : {}),
     ...(p.filters ? { filters: p.filters, pageTotal: (p.pageSummary ?? p.summary).total } : {}),
-    topIssues: p.issues.slice(0, TOP_ISSUES).map((i) => {
-      const many = typeof i.count === 'number' && i.count > 1
-      const examples = many ? (i.examples?.length ? i.examples : i.selector ? [i.selector] : []).slice(0, TOP_EXAMPLES).map((e) => clip(e, 120)!) : []
-      return {
-        type: i.type,
-        wcag: i.wcag,
-        impact: i.impact,
-        ...(many ? { examples } : { selector: clip(i.selector, 120) }),
-        message: clip(i.message, 160),
-        ...(many ? { count: i.count } : {}),
-      }
-    }),
+    topIssues: p.issues.slice(0, TOP_ISSUES).map((i) => cardIssue(i, TOP_EXAMPLES, 120)),
+    issues: p.page.map((i) => cardIssue(i)),
+    offset: p.offset,
+    nextOffset: p.nextOffset,
     reportUrl: `${REPORT_PAGE}?url=${encodeURIComponent(p.url)}`,
     ...(p.suppressed ? { suppressed: p.suppressed } : {}),
     ...(p.skippedFrames?.length ? { skippedFrames: p.skippedFrames } : {}),

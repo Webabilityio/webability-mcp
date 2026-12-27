@@ -27,7 +27,8 @@ import { createServer as createHttpServer, type IncomingMessage, type ServerResp
 import { createHash, timingSafeEqual } from 'crypto'
 import { StreamableHTTPServerTransport } from '@modelcontextprotocol/sdk/server/streamableHttp.js'
 import { createServer } from './server.js'
-import { scanHtmlBusyRefusal } from './scanHtmlGate.js'
+import { busyResponse, scanHtmlBusyRefusal } from './scanHtmlGate.js'
+import { SCAN_BUSY_RETRY_AFTER_S, createScanSlots, opensBrowser } from './scanAdmission.js'
 import { assertSigningSecret, handleOAuth, type OAuthHooks, wwwAuthenticate } from './oauth.js'
 import { anonCallCost, anonLimitClass, anonLimitMessage, appsAnonLimitMessage, calledTools, clientIp, createAnonLimiter, describeClientIpPolicy, operatorLimitClass, operatorLimitMessage } from './anonGate.js'
 import { APPS_MCP_PATH, MCP_PATH, MCP_PATHS, PUBLIC_URL, SIGN_IN_MCP_PATH, appsChallenge, resourceMetadataUrl } from './signIn.js'
@@ -177,6 +178,13 @@ const operatorLimiter = createAnonLimiter()
 function operatorLimit(cls: 'heavy' | 'ai' | 'account'): number {
   return cls === 'ai' ? OPERATOR_AI_PER_HOUR : cls === 'account' ? OPERATOR_ACCOUNT_PER_HOUR : OPERATOR_HEAVY_PER_HOUR
 }
+
+// Browser scans running at once (scanAdmission.ts). The container sets no CPU
+// or memory limit, so the size comes from load, not from a spec: one account
+// with 25 or more calls in flight got 502s for all of them. 12 Chromiums (about
+// 4 GB at 300 MB each, an estimate) is half of that, and 4 per caller leaves
+// room for two other callers working in parallel.
+const scanSlots = createScanSlots({ total: 12, perCaller: 4 })
 
 class JsonParseError extends Error {}
 
@@ -466,6 +474,33 @@ async function handleRequest(req: IncomingMessage, res: ServerResponse): Promise
     const body = req.method === 'POST' ? await readJsonBody(req) : undefined
 
 
+    // scan_html's in-process engine is ONE jsdom document per process. Past its
+    // queue depth a call would wait behind an unknown number of multi-second
+    // scans, so it is refused here, before the SDK sees the body — the caller
+    // learns the wait from the protocol (503 + Retry-After), not only from
+    // prose. The tool handler applies the same cap for stdio. See scanHtmlGate.
+    const appsPath = mcpPath === APPS_MCP_PATH
+    const refusal = scanHtmlBusyRefusal(body, appsPath)
+    if (refusal) {
+      res.setHeader('Retry-After', String(refusal.retryAfterSeconds))
+      sendJson(res, refusal.status, refusal.body)
+      return
+    }
+
+    // Whose per-caller scan cap this is: the account token, else the address.
+    // The operator token fronts many users, so it gets the server-wide cap only.
+    // /mcp/apps is public, so its anonymous callers are capped by address too.
+    const scanCaller = authToken ? tokenKey(authToken) : anonymous ? ip : undefined
+    // Both busy refusals come before the budgets: a call that never ran costs nothing.
+    // A caller already at a cap hears it from the protocol, like scan_html above.
+    // The calls of one batch are counted one by one as they start (admitToolCall).
+    const full = calledTools(body).some(opensBrowser) ? scanSlots.busy(scanCaller) : null
+    if (full) {
+      res.setHeader('Retry-After', String(SCAN_BUSY_RETRY_AFTER_S))
+      sendJson(res, appsPath ? 200 : 503, busyResponse(body, full, SCAN_BUSY_RETRY_AFTER_S, appsPath))
+      return
+    }
+
     if (anonymous) {
       // Every tool the body calls — a JSON-RPC batch must not slip past the
       // gate by hiding its calls in an array (see anonGate.ts).
@@ -528,19 +563,6 @@ async function handleRequest(req: IncomingMessage, res: ServerResponse): Promise
       }
     }
 
-    // scan_html's in-process engine is ONE jsdom document per process. Past its
-    // queue depth a call would wait behind an unknown number of multi-second
-    // scans, so it is refused here, before the SDK sees the body — the caller
-    // learns the wait from the protocol (503 + Retry-After), not only from
-    // prose. The tool handler applies the same cap for stdio. See scanHtmlGate.
-    const appsPath = mcpPath === APPS_MCP_PATH
-    const refusal = scanHtmlBusyRefusal(body, appsPath)
-    if (refusal) {
-      res.setHeader('Retry-After', String(refusal.retryAfterSeconds))
-      sendJson(res, refusal.status, refusal.body)
-      return
-    }
-
     // /mcp/apps (ChatGPT) declares per-tool securitySchemes and answers an
     // anonymous account-tool call with an isError + www_authenticate challenge.
     const server = createServer({
@@ -557,6 +579,16 @@ async function handleRequest(req: IncomingMessage, res: ServerResponse): Promise
       // transport issues at flush time.
       onScanHtmlRetry: (seconds) => {
         if (!res.headersSent) res.setHeader('Retry-After', String(seconds))
+      },
+      admitToolCall: (call) => {
+        if (!opensBrowser(call)) return undefined
+        const slot = scanSlots.acquire(scanCaller)
+        if (!('busy' in slot)) return slot
+        if (!res.headersSent) res.setHeader('Retry-After', String(SCAN_BUSY_RETRY_AFTER_S))
+        // The body's calls were charged above; this one does not run.
+        if (anonymous) anonLimiter.refund(`${ip}:${anonLimitClass(call)}`, anonCallCost(call))
+        if (operator) operatorLimiter.refund(`${ip}:operator:${operatorLimitClass(call)}`)
+        return slot
       },
       // A tool call the platform answered with a credential refusal: forget the
       // token, so this caller's next request gets the 401 + WWW-Authenticate it

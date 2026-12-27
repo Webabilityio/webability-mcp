@@ -15,7 +15,7 @@ import { resolveGetRulesArgs, ruleIdMatches } from './getRulesArgs.js'
 import { runEngine, type EngineResult } from '@webability/core/engine'
 import { installOwnWidgetRoute, sessionPage } from './enginePage.js'
 import { scan, criteriaOfRule, verifyFixRefusal, REASON_TEXT, getContrastRatio, extractSiteTheme, VIEWPORT_SIZES, type JudgeOptions } from '@webability/core'
-import { contrastLaunchesBrowser, contrastPalette } from './contrastPalette.js'
+import { aiFixLaunchesBrowser, contrastLaunchesBrowser, contrastPalette, isContrastIssue } from './contrastPalette.js'
 
 import { isTunnelUrl, parseTunnelTarget, type TunnelTarget, tunnelBlockHint, tunnelHeadersFor } from './tunnelAuth'
 import { DeadlineError, judgeWithin, withDeadline } from './deadline'
@@ -27,6 +27,8 @@ import { blockedUrlMessage, resolvedAddressFrom } from './blockedUrlMessage.js'
 import { judgeOptionsFromEnv } from './judgeConfig.js'
 import { describeScanTarget, newScanId, readScanHistory, readScanResult, recordScan, scanLogDir, scanLogEnabled } from './scanLog.js'
 import { errorHint, type ErrorHint } from './toolErrorHint.js'
+import type { ToolCall } from './anonGate.js'
+import type { Admitted, Busy } from './scanAdmission.js'
 import { classifyToolError, describeTelemetryTarget, extractToolTelemetry, isCredentialRefusal, reportScanEvent, sanitizeTelemetryError } from './telemetry.js'
 import { analyticsIdentity, enablePostHogMcpAnalytics } from './posthog.js'
 import { MCP_VERSION } from './version.js'
@@ -39,7 +41,7 @@ import { findSuppression, loadSuppressions, suppressedNote, suppressedReport, ty
 import { collectSourcePointers, findSourceCandidates, installJsxDevSourceHook, type SourcePointer } from './sourcePointers.js'
 import { collapseRepeats, countFindings, dropObsoleteParsing, findingKey, mergeSameElement, recountSummary, takeFinding, scanHeadline, skippedFrames, skippedFramesNote, truncationNote, widgetViewNote } from './scanShaping.js'
 import { SCAN_HTML_DEADLINE_MS, ScanHtmlBusyError, ScanHtmlLimitError, assertScanHtmlWithinCaps, fastScanHtml, scanHtmlQueue } from './fastScan.js'
-import { openSession } from './browser.js'
+import { withBrowserDeadline, openSession } from './browser.js'
 import { assertSafeUrl, normalizeUrlArg } from './publicUrl.js'
 export { assertSafeUrl, normalizeUrlArg } from './publicUrl.js'
 import { checkInstallApi, installUrl, apiBaseUrl } from './installApi.js'
@@ -175,6 +177,9 @@ export interface ServerOptions {
    *  Set from `WEBABILITY_MCP_TOOLSET` on stdio and `?tools=` on the hosted path.
    *  A named subset is omitted from tools/list; it grants nothing. */
   toolset?: string
+  /** Hosted cap on browser scans at once, asked as each call starts; undefined
+   *  for a call that starts no browser (scanAdmission.ts). */
+  admitToolCall?: (call: ToolCall) => Admitted | Busy | undefined
   /** Remote/hosted mode (HTTP transport reachable from the internet): enables the SSRF
    *  URL allowlist and disables local-filesystem tools (find_source). Off for local stdio. */
   remote?: boolean
@@ -196,7 +201,7 @@ export interface ServerOptions {
    *  no account behind it, so its calls are throttled per IP and attributed to a
    *  constant distinct id instead of an account hash (#227). */
   operator?: boolean
-  /** Hosted scan_page / diff_scan time budget. Tests set it low; production uses HOSTED_CALL_DEADLINE_MS. */
+  /** Hosted scan_page / diff_scan / flow_scan time budget. Tests set it low; production uses HOSTED_CALL_DEADLINE_MS. */
   scanPageDeadlineMs?: number
   /** scan_html (in-process) time budget. Tests set it low; production uses SCAN_HTML_DEADLINE_MS. */
   scanHtmlDeadlineMs?: number
@@ -214,7 +219,7 @@ export interface ServerOptions {
    * instead of retrying a doomed call until the token cache expires.
    */
   onAuthRefused?: (token: string) => void
-  /** Tests only: opens the browser for diff_scan's live scans. Lets a hosted-mode test reach a local page. */
+  /** Tests only: opens the browser for diff_scan's and flow_scan's live scans. Lets a hosted-mode test reach a local page. */
   openSession?: typeof openSession
 }
 
@@ -235,9 +240,9 @@ export function flowScanMaxPages(raw: unknown, remote: boolean): number {
 
 /**
  * The one time budget for a hosted live-scan call (scan_page, diff_scan for
- * both scans together). It sits under the MCP SDK's default request timeout
- * (60 s), so a client on the default gets the answer as a message, not a
- * timeout. The judge takes whatever the engines leave (judgeWithin). No
+ * both scans together, flow_scan for the whole journey). It sits under the MCP
+ * SDK's default request timeout (60 s), so a client on the default gets the
+ * answer as a message, not a timeout. The judge takes whatever the engines leave (judgeWithin). No
  * progress heartbeat: the hosted transport answers in JSON (enableJsonResponse),
  * which drops notifications sent during a request, so the deadline alone must
  * fit under the client's timeout.
@@ -245,6 +250,9 @@ export function flowScanMaxPages(raw: unknown, remote: boolean): number {
  * in 90 days hit it, and none came from Zapier (2026-11-26).
  */
 export const HOSTED_CALL_DEADLINE_MS = 55_000
+
+/** Past the tools' own deadlines, so their messages win where they have one. */
+const HOSTED_BROWSER_GRACE_MS = 2_000
 
 /** Install an SSRF guard on a Playwright context: every request the page makes — top-level
  *  navigations AND sub-resources (e.g. <img>/<script> in attacker-supplied HTML) — is
@@ -266,7 +274,8 @@ async function installSsrfRoute(context: BrowserContext, tunnel: TunnelTarget | 
       }
       await route.continue()
     } catch {
-      await route.abort()
+      // A page torn down mid-request already handled it; a rejection here ends the process.
+      await route.abort().catch(() => {})
     }
   })
 }
@@ -921,7 +930,7 @@ const ALL_TOOLS = [
     },
     {
       name: 'flow_scan',
-      description: 'Scan a multi-page user journey. Walks startUrl plus the `autoNavigate` URLs sequentially (deterministic — one page fully rendered and scanned before the next), then returns ONE consolidated report with issues deduplicated across pages, each carrying the same fix payload as scan_page. Every requested URL gets an explicit outcome in `pages[]` (scanned / nav_failed / scan_failed / redirected_duplicate / duplicate_request / skipped_cap / blocked — bot-challenge, not a clean page / auth_redirect — a session was given but the page is a sign-in page, session likely expired) — a page is never silently dropped. It visits URLs; it does not click links. To get past a login or a consent wall, pass `cookies` (both transports) or `storageState` (local MCP only), and `interactions` to click/fill once on startUrl before the journey is measured — those steps run on the first page only, and the session they create carries through the rest. Without `autoNavigate` it scans only startUrl, exactly like scan_page.',
+      description: 'Scan a multi-page user journey. Walks startUrl plus the `autoNavigate` URLs sequentially (deterministic — one page fully rendered and scanned before the next), then returns ONE consolidated report with issues deduplicated across pages, each carrying the same fix payload as scan_page. Every requested URL gets an explicit outcome in `pages[]` (scanned / nav_failed / scan_failed / redirected_duplicate / duplicate_request / skipped_cap / skipped_time — not scanned, the hosted time limit was reached / blocked — bot-challenge, not a clean page / auth_redirect — a session was given but the page is a sign-in page, session likely expired) — a page is never silently dropped. It visits URLs; it does not click links. To get past a login or a consent wall, pass `cookies` (both transports) or `storageState` (local MCP only), and `interactions` to click/fill once on startUrl before the journey is measured — those steps run on the first page only, and the session they create carries through the rest. Without `autoNavigate` it scans only startUrl, exactly like scan_page.',
       inputSchema: {
         type: 'object' as const,
         properties: {
@@ -1911,7 +1920,7 @@ const dispatchTool = async (request: CallToolRequest, opts: ServerOptions = {}):
         note
 
       const response: ToolResponse = {
-        structuredContent: scanCard({ url, summary: shownSummary, issues: sortedIssues, issuesTotal, framework: payload.framework, level: scanLevel(controls), ...(filtered ? { filters: controlsList(controls), pageSummary: mergedSummary } : {}), ...(suppressed ? { suppressed } : {}), skippedFrames: unchecked, at: new Date().toISOString() }),
+        structuredContent: scanCard({ url, summary: shownSummary, issues: sortedIssues, page: capIssues, offset: pageOffset, nextOffset, issuesTotal, framework: payload.framework, level: scanLevel(controls), ...(filtered ? { filters: controlsList(controls), pageSummary: mergedSummary } : {}), ...(suppressed ? { suppressed } : {}), skippedFrames: unchecked, at: new Date().toISOString() }),
         content: [
           { type: 'text', text: summary },
           renderFindings(
@@ -2587,13 +2596,15 @@ const dispatchTool = async (request: CallToolRequest, opts: ServerOptions = {}):
     // explicit per-page outcome so a skipped page always carries a reason.
     type PageOutcome = {
       requested: string
-      status: 'scanned' | 'nav_failed' | 'scan_failed' | 'redirected_duplicate' | 'duplicate_request' | 'skipped_cap' | 'blocked' | 'auth_redirect'
+      status: 'scanned' | 'nav_failed' | 'scan_failed' | 'redirected_duplicate' | 'duplicate_request' | 'skipped_cap' | 'skipped_time' | 'blocked' | 'auth_redirect'
       finalUrl?: string
       reason?: string
       skippedFrames?: string[]
       /** Every finding on the page; `hidden` are the ids the repo's file suppresses. */
       issues?: any[]
       hidden?: Set<string>
+      /** Adds the page's findings to the flow's own tables; the loop calls it. */
+      record?: () => void
     }
 
     const requested = [startUrl, ...autoNav].map(normalizeUrlArg)
@@ -2627,7 +2638,8 @@ const dispatchTool = async (request: CallToolRequest, opts: ServerOptions = {}):
       const flowFacts: Record<string, ElementFacts> = {}
       const flowSetup: InteractionOutcome[] = []
       let flowSetupPending = flowStepParse.steps.length > 0
-      const session = await openSession({
+      const open = opts.openSession ?? openSession
+      const session = await open({
         remote: opts.remote,
         contextOptions: flowContext,
         setupContext: async (context) => {
@@ -2641,6 +2653,107 @@ const dispatchTool = async (request: CallToolRequest, opts: ServerOptions = {}):
       const requestedSeen = new Set<string>()
       const scannedFinalUrls = new Set<string>()
       let scannedCount = 0
+      // The judge must finish inside the hosted deadline (see judgeWithin).
+      const flowJudge = opts.remote ? judgeWithin(judgeFor(opts), startedAt + (opts.scanPageDeadlineMs ?? HOSTED_CALL_DEADLINE_MS) - JUDGE_DEADLINE_MARGIN_MS) : judgeFor(opts)
+
+      // One page's work. It returns its outcome and only the loop records it:
+      // work abandoned at the deadline keeps running until the session closes,
+      // and must not report a page as scanned after the reply says it was not.
+      const visit = async (target: string): Promise<PageOutcome> => {
+        // Match scan_page's URL path exactly: goto domcontentloaded, then
+        // let scan()'s waitForRenderSettle wait for `load` + animation
+        // settle before any engine runs.
+        let mainStatus: number | undefined
+        try {
+          const response = await session.goto(target, { waitUntil: 'domcontentloaded', timeout: 30000 })
+          page = session.page
+          // Capture the main-document HTTP status. scan_page's URL path reads
+          // this from its own goto; here the caller navigates, so we thread it
+          // into scan() below — otherwise a plain 4xx/5xx error page with no
+          // challenge DOM markers would be scanned as a clean page.
+          mainStatus = typeof response?.status === 'function' ? response.status() : undefined
+        } catch (err) {
+          return { requested: target, status: 'nav_failed', reason: `navigation failed: ${(err as Error).message}` }
+        }
+
+        // The caller's steps, once, before the first page is measured.
+        if (flowSetupPending) {
+          flowSetupPending = false
+          // A step can navigate, and the document it lands on is the one the
+          // journey continues from. The status above describes the page the
+          // steps started on, so a 200 click onto a plain 404 would scan as a
+          // clean page and a 401 form submit onto 200 would stay blocked.
+          const watch = watchDocumentStatus(page)
+          flowSetup.push(...(await runInteractions(page, flowStepParse.steps)))
+          const afterSteps = watch?.status()
+          watch?.stop()
+          if (afterSteps !== undefined) mainStatus = afterSteps
+        }
+
+        const finalUrl = page.url()
+        if (scannedFinalUrls.has(finalUrl)) {
+          return { requested: target, status: 'redirected_duplicate', finalUrl, reason: `resolved to ${finalUrl}, which was already scanned` }
+        }
+        scannedFinalUrls.add(finalUrl)
+
+        try {
+          const r = await scan(page, { includeAxe: true, dismissModals: true, mainStatus, requestedUrl: target, level: scanLevel(flowControls), judge: flowJudge })
+          // Bot-challenge / interstitial guard — scan() sets `blocked` when the
+          // DOM is a Cloudflare/PerimeterX/error page, not the real site. Record
+          // it as NOT scanned (with the reason) so its empty issue list never
+          // gets counted as a clean page.
+          // Core's sign-in-page verdict also covers an SPA that bounces to
+          // its login route client-side, after goto returned.
+          const settledUrl = (() => { try { return page.url() as string } catch { return finalUrl } })()
+          const late = r.blocked ? null : await lateAuthWall(page, target, finalUrl)
+          if (late) r.blocked = { reason: late.reason, signal: 'auth-wall:late-redirect' }
+          if (r.blocked && isAuthWall(r.blocked) && (storageState || flowCookieParse.cookies.length)) {
+            return { requested: target, status: 'auth_redirect', finalUrl: settledUrl, reason: `landed on a sign-in page at ${settledUrl}: session likely expired` }
+          } else if (r.blocked) {
+            return { requested: target, status: 'blocked', finalUrl, reason: isAuthWall(r.blocked) ? r.blocked.reason + authWallHint(Boolean(opts.remote)) : r.blocked.reason }
+          } else {
+            // Framework source pointers, read while this page's DOM is still open.
+            const pointers = await collectSourcePointers(page, r.issues.map((i) => i.selector))
+            const elements = await readElementFacts(page, r.issues.map((i) => i.selector), suppressions?.entries.map((e) => e.selector))
+            // Suppression is decided per page (an entry can name a url), on the
+            // same merged findings scan_page lists, before pages are combined.
+            const merged = mergeSameElement<ReturnType<typeof projectIssue> & { id: string; alsoReportedAs?: string[] }>(r.issues.map(projectIssue))
+            const drop = new Set<string>()
+            const hiddenHere = splitSuppressed(merged, suppressions, finalUrl, elements).hidden
+            for (const h of hiddenHere) for (const id of [h.issue.id, ...(h.issue.alsoReportedAs ?? [])]) drop.add(id)
+            markCmsRendered(elements.facts, (await detectPageStack(page)).framework)
+            const record = () => {
+              for (const h of hiddenHere) flowHidden.set(h.issue.id, h.by)
+              if (suppressions) for (const sel of badSelectors(suppressions, elements)) flowBadSelectors.add(sel)
+              // Two pages can use one selector for different elements: say nothing about those.
+              for (const [sel, fact] of Object.entries(elements.facts)) {
+                const seen = flowFacts[sel]
+                flowFacts[sel] = seen && (seen.unmappable !== fact.unmappable || seen.thirdParty !== fact.thirdParty) ? { within: [] } : fact
+              }
+              for (const i of r.issues) flowEngines.set(i.id, i.source)
+              for (const j of r.judged ?? []) flowJudged.add(j.id)
+            }
+            const withSource = (list: typeof r.issues) => list.map((i) => (pointers[i.selector] ? { ...i, source: pointers[i.selector] } : i))
+            return { requested: target, status: 'scanned', finalUrl, issues: withSource(r.issues), hidden: drop, skippedFrames: skippedFrames(r.engineWarnings), record }
+          }
+        } catch (err) {
+          // A stale session can bounce to the login page mid-scan; core then
+          // refuses the mixed document. Say why, not just "scan failed".
+          const late = await lateAuthWall(page, target, finalUrl)
+          if (late) {
+            return storageState || flowCookieParse.cookies.length
+              ? { requested: target, status: 'auth_redirect', finalUrl: late.finalUrl, reason: `landed on a sign-in page at ${late.finalUrl}: session likely expired` }
+              : { requested: target, status: 'blocked', finalUrl, reason: late.reason + authWallHint(Boolean(opts.remote)) }
+          } else {
+            return { requested: target, status: 'scan_failed', finalUrl, reason: `scan failed: ${(err as Error).message}` }
+          }
+        }
+      }
+
+      // Hosted only: one time budget for the whole call, as for scan_page.
+      const deadlineMs = opts.scanPageDeadlineMs ?? HOSTED_CALL_DEADLINE_MS
+      let outOfTime = false
+      const timedOut = (requested: string): PageOutcome => ({ requested, status: 'skipped_time', reason: `not scanned: the hosted limit of ${deadlineMs / 1000}s for one call was reached. Call flow_scan again with the pages that were not scanned.` })
 
       try {
         for (const target of requested) {
@@ -2654,96 +2767,23 @@ const dispatchTool = async (request: CallToolRequest, opts: ServerOptions = {}):
           }
           requestedSeen.add(target)
 
-          // Match scan_page's URL path exactly: goto domcontentloaded, then
-          // let scan()'s waitForRenderSettle wait for `load` + animation
-          // settle before any engine runs.
-          let mainStatus: number | undefined
-          try {
-            const response = await session.goto(target, { waitUntil: 'domcontentloaded', timeout: 30000 })
-            page = session.page
-            // Capture the main-document HTTP status. scan_page's URL path reads
-            // this from its own goto; here the caller navigates, so we thread it
-            // into scan() below — otherwise a plain 4xx/5xx error page with no
-            // challenge DOM markers would be scanned as a clean page.
-            mainStatus = typeof response?.status === 'function' ? response.status() : undefined
-          } catch (err) {
-            outcomes.push({ requested: target, status: 'nav_failed', reason: `navigation failed: ${(err as Error).message}` })
+          if (opts.remote && Date.now() - startedAt >= deadlineMs) outOfTime = true
+          if (outOfTime) {
+            outcomes.push(timedOut(target))
             continue
           }
-
-          // The caller's steps, once, before the first page is measured.
-          if (flowSetupPending) {
-            flowSetupPending = false
-            // A step can navigate, and the document it lands on is the one the
-            // journey continues from. The status above describes the page the
-            // steps started on, so a 200 click onto a plain 404 would scan as a
-            // clean page and a 401 form submit onto 200 would stay blocked.
-            const watch = watchDocumentStatus(page)
-            flowSetup.push(...(await runInteractions(page, flowStepParse.steps)))
-            const afterSteps = watch?.status()
-            watch?.stop()
-            if (afterSteps !== undefined) mainStatus = afterSteps
-          }
-
-          const finalUrl = page.url()
-          if (scannedFinalUrls.has(finalUrl)) {
-            outcomes.push({ requested: target, status: 'redirected_duplicate', finalUrl, reason: `resolved to ${finalUrl}, which was already scanned` })
-            continue
-          }
-          scannedFinalUrls.add(finalUrl)
-
+          let outcome: PageOutcome
           try {
-            const r = await scan(page, { includeAxe: true, dismissModals: true, mainStatus, requestedUrl: target, level: scanLevel(flowControls), judge: judgeFor(opts) })
-            // Bot-challenge / interstitial guard — scan() sets `blocked` when the
-            // DOM is a Cloudflare/PerimeterX/error page, not the real site. Record
-            // it as NOT scanned (with the reason) so its empty issue list never
-            // gets counted as a clean page.
-            // Core's sign-in-page verdict also covers an SPA that bounces to
-            // its login route client-side, after goto returned.
-            const settledUrl = (() => { try { return page.url() as string } catch { return finalUrl } })()
-            const late = r.blocked ? null : await lateAuthWall(page, target, finalUrl)
-            if (late) r.blocked = { reason: late.reason, signal: 'auth-wall:late-redirect' }
-            if (r.blocked && isAuthWall(r.blocked) && (storageState || flowCookieParse.cookies.length)) {
-              outcomes.push({ requested: target, status: 'auth_redirect', finalUrl: settledUrl, reason: `landed on a sign-in page at ${settledUrl}: session likely expired` })
-            } else if (r.blocked) {
-              outcomes.push({ requested: target, status: 'blocked', finalUrl, reason: isAuthWall(r.blocked) ? r.blocked.reason + authWallHint(Boolean(opts.remote)) : r.blocked.reason })
-            } else {
-              // Framework source pointers, read while this page's DOM is still open.
-              const pointers = await collectSourcePointers(page, r.issues.map((i) => i.selector))
-              const elements = await readElementFacts(page, r.issues.map((i) => i.selector), suppressions?.entries.map((e) => e.selector))
-              // Suppression is decided per page (an entry can name a url), on the
-              // same merged findings scan_page lists, before pages are combined.
-              const merged = mergeSameElement<ReturnType<typeof projectIssue> & { id: string; alsoReportedAs?: string[] }>(r.issues.map(projectIssue))
-              const drop = new Set<string>()
-              for (const h of splitSuppressed(merged, suppressions, finalUrl, elements).hidden) {
-                for (const id of [h.issue.id, ...(h.issue.alsoReportedAs ?? [])]) drop.add(id)
-                flowHidden.set(h.issue.id, h.by)
-              }
-              if (suppressions) for (const sel of badSelectors(suppressions, elements)) flowBadSelectors.add(sel)
-              markCmsRendered(elements.facts, (await detectPageStack(page)).framework)
-              // Two pages can use one selector for different elements: say nothing about those.
-              for (const [sel, fact] of Object.entries(elements.facts)) {
-                const seen = flowFacts[sel]
-                flowFacts[sel] = seen && (seen.unmappable !== fact.unmappable || seen.thirdParty !== fact.thirdParty) ? { within: [] } : fact
-              }
-              for (const i of r.issues) flowEngines.set(i.id, i.source)
-              for (const j of r.judged ?? []) flowJudged.add(j.id)
-              const withSource = (list: typeof r.issues) => list.map((i) => (pointers[i.selector] ? { ...i, source: pointers[i.selector] } : i))
-              outcomes.push({ requested: target, status: 'scanned', finalUrl, issues: withSource(r.issues), hidden: drop, skippedFrames: skippedFrames(r.engineWarnings) })
-              scannedCount++
-            }
+            outcome = opts.remote ? await withDeadline(() => visit(target), scanBudgetLeft(deadlineMs), 'flow_scan') : await visit(target)
           } catch (err) {
-            // A stale session can bounce to the login page mid-scan; core then
-            // refuses the mixed document. Say why, not just "scan failed".
-            const late = await lateAuthWall(page, target, finalUrl)
-            if (late) {
-              outcomes.push(storageState || flowCookieParse.cookies.length
-                ? { requested: target, status: 'auth_redirect', finalUrl: late.finalUrl, reason: `landed on a sign-in page at ${late.finalUrl}: session likely expired` }
-                : { requested: target, status: 'blocked', finalUrl, reason: late.reason + authWallHint(Boolean(opts.remote)) })
-            } else {
-              outcomes.push({ requested: target, status: 'scan_failed', finalUrl, reason: `scan failed: ${(err as Error).message}` })
-            }
+            if (!(err instanceof DeadlineError)) throw err
+            // The page is still loading or scanning in this session: stop here.
+            outOfTime = true
+            outcome = timedOut(target)
           }
+          outcomes.push(outcome)
+          outcome.record?.()
+          if (outcome.status === 'scanned') scannedCount++
         }
       } finally {
         await session.close()
@@ -2752,6 +2792,7 @@ const dispatchTool = async (request: CallToolRequest, opts: ServerOptions = {}):
       const scannedPages = outcomes.filter((o) => o.status === 'scanned')
       const droppedPages = outcomes.filter((o) => o.status !== 'scanned')
       const authRedirects = outcomes.filter((o) => o.status === 'auth_redirect')
+      const unreached = outcomes.filter((o) => o.status === 'skipped_time').length
 
       // Dedupe across pages — same type+selector+wcag = one finding, tracking
       // which pages it appeared on. 
@@ -2868,6 +2909,8 @@ const dispatchTool = async (request: CallToolRequest, opts: ServerOptions = {}):
       const showReadable =
         findingsBlock.text.startsWith('```json') && (flowControls.formatExplicit || findingsBlock.text.length + readableList.length <= INLINE_BUDGET)
       const response = {
+        // Nothing was measured, so a zero count must not pass as a result.
+        ...(unreached > 0 && scannedPages.length === 0 ? { isError: true } : {}),
         // Same object the report text is rendered from. The single-page path
         // above returns a scan card instead (kind "scan") — the advertised
         // schema declares both members of that union.
@@ -2878,6 +2921,9 @@ const dispatchTool = async (request: CallToolRequest, opts: ServerOptions = {}):
             text:
               (authRedirects.length > 0
                 ? SESSION_EXPIRED_NOTE(authRedirects.map((o) => o.requested), storageState ? 'storageState' : 'cookies') + '\n\n'
+                : '') +
+              (unreached > 0
+                ? `${unreached} page(s) were NOT scanned: the call reached its time limit. This is not a clean result for them, and the counts below cover only the ${scannedPages.length} scanned page(s).\n\n`
                 : '') +
               `# Flow Scan Report\n\n` +
               (setupNote(flowSetup, flowCookieParse.cookies.length, flowStepParse.steps.length)
@@ -2978,16 +3024,7 @@ const dispatchTool = async (request: CallToolRequest, opts: ServerOptions = {}):
     const url = (args?.url as string | undefined) || ''
 
     // Auto-extract brand palette via scanner — only for contrast issues, where the platform prompt actually consumes it.
-    const issueType = (issue.type || '') as string
-    // A prose issue ("Text has insufficient color contrast…") carries the signal
-    // in message, not type/wcag — check it too so palette extraction still fires.
-    const isContrast =
-      issueType.includes('contrast') ||
-      issue.wcag === '1.4.3' ||
-      issue.wcag === '1.4.11' ||
-      /contrast/i.test((issue.message as string) || '') ||
-      /contrast/i.test((issue.rule as string) || '')
-    if (brandColors.length === 0 && url && isContrast) {
+    if (aiFixLaunchesBrowser(args)) {
       try {
         brandColors = await extractBrandPaletteFromUrl(url, !!opts.remote, tunnel)
         brandSource = `scanner: ${url}`
@@ -3063,7 +3100,7 @@ const dispatchTool = async (request: CallToolRequest, opts: ServerOptions = {}):
         `### Option ${i + 1}: ${a.label}\n**${a.attribute}** = \`${a.value}\`\n\n${a.explanation}\n\n\`\`\`\n${renderFixCode(a)}\n\`\`\``,
       ).join('\n\n---\n\n')
 
-      const header = isContrast
+      const header = isContrastIssue(issue)
         ? `# AI Fix Alternatives\n\n_Brand palette: ${brandColors.length} color${brandColors.length === 1 ? '' : 's'} (${brandSource})_\n\n`
         : `# AI Fix Alternatives\n\n`
       return {
@@ -3777,7 +3814,31 @@ export function createServer(opts: ServerOptions = {}) {
     if (req.params.uri !== CARD_RESOURCE_URI) throw new McpError(ErrorCode.InvalidParams, `Unknown resource: ${req.params.uri}`)
     return cardResourceContents()
   })
-  server.setRequestHandler(CallToolRequestSchema, (req) => handleCallTool(req, opts))
+  server.setRequestHandler(CallToolRequestSchema, async (req) => {
+    const { name, arguments: args } = req.params
+    const slot = opts.admitToolCall?.({ name, args })
+    if (slot && 'busy' in slot) {
+      return {
+        content: [{ type: 'text' as const, text: slot.busy }],
+        isError: true,
+        structuredContent: { error: errorHint(name, args, slot.busy, { code: 'rate_limited' }) },
+      }
+    }
+    try {
+      if (!opts.remote) return await handleCallTool(req, opts)
+      const ms = (opts.scanPageDeadlineMs ?? HOSTED_CALL_DEADLINE_MS) + HOSTED_BROWSER_GRACE_MS
+      const { value, cut } = await withBrowserDeadline(ms, () => handleCallTool(req, opts))
+      if (!cut) return value
+      const text = `${name} did not finish within ${ms / 1000}s, the hosted limit for one tool call, so its browser was closed and there is no result. A page whose scripts never stop does this. Try again, or use start_audit for slow or large sites.`
+      return {
+        content: [{ type: 'text' as const, text }],
+        isError: true,
+        structuredContent: { error: errorHint(name, args, text, { code: 'timeout' }) },
+      }
+    } finally {
+      slot?.release()
+    }
+  })
   enablePostHogMcpAnalytics(server, opts)
   keepAnalyticsArgsOptional(server)
   return server

@@ -23,3 +23,19 @@ export function contrastLaunchesBrowser(args: unknown): boolean {
   if (!a.url) return false
   return !!a.selector || contrastPalette(a.brandColors).length === 0
 }
+
+/** A prose issue carries the signal in its message, not in type or wcag. */
+export function isContrastIssue(issue: unknown): boolean {
+  const i = (typeof issue === 'string' ? { message: issue } : (issue ?? {})) as Record<string, unknown>
+  return i.wcag === '1.4.3' || i.wcag === '1.4.11' || [i.type, i.message, i.rule].some((v) => /contrast/i.test(String(v ?? '')))
+}
+
+/**
+ * True when generate_ai_fix loads `url` in Chromium to read the brand palette:
+ * a contrast issue with no `brandColors`. The handler decides with this same
+ * test, so the scan slots count every call that starts a browser.
+ */
+export function aiFixLaunchesBrowser(args: unknown): boolean {
+  const a = (args ?? {}) as { url?: unknown; brandColors?: unknown; issue?: unknown }
+  return !!a.url && !(a.brandColors as unknown[] | undefined)?.length && isContrastIssue(a.issue)
+}

@@ -219,13 +219,20 @@ export function enablePostHogMcpAnalytics(server: Server, opts: ServerOptions): 
   const client = posthogClient()
   if (!mod || !client) return
 
+  const identity = analyticsIdentity(opts)
+  const { ToolCall, Exception } = mod.PostHogMCPAnalyticsEvent
+
   mod.instrument(server, client, {
-    beforeSend: redactSensitiveMcpPayloads,
+    // An anonymous client's handshake and discovery requests name nobody and are
+    // billed per event, so only what a tool call produced is sent for it.
+    beforeSend: identity
+      ? redactSensitiveMcpPayloads
+      : (event) => (event.event === ToolCall || event.event === Exception ? redactSensitiveMcpPayloads(event) : null),
     eventProperties: () => ({
       webability_transport: opts.remote ? 'streamable-http' : 'stdio',
       webability_posthog_payloads_redacted: true,
       ...(opts.operator ? { webability_operator: true } : {}),
     }),
-    identify: analyticsIdentity(opts),
+    identify: identity,
   })
 }

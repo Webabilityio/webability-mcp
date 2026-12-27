@@ -8,6 +8,23 @@ Publishing needs `repository.url` to match the publishing repo), not from the
 private monorepo — so a release here is: bump `package.json` + `server.json` in
 this tree, mirror, then publish. See `docs/releases/2026-11-30-tool-output-contract.md`.
 
+## [Unreleased]
+
+### Fixed
+
+- **Hosted server crash**: a scan page torn down under the request guard no
+  longer ends the process.
+
+### Changed
+
+- **Hosted scans at once**: 4 per caller and 12 per server. A call above that is
+  answered with a busy message and when to retry.
+  A refused call is not charged to the hourly budget.
+- **Hosted time limit on every browser tool**: a call whose page never answers
+  is stopped, its browser closed, and it returns a timeout.
+- PostHog MCP Analytics no longer sends initialize, tools/list or resource
+  events for anonymous callers. Tool calls and tool errors are still sent.
+
 ## [1.15.0] — 2026-12-25
 
 ### Added
