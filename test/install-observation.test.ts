@@ -288,3 +288,14 @@ test('browser install observation: a redirect to an unrecognized host records on
   assert.deepEqual(recordedScriptUrls('http://127.0.0.1:9/widget.min.js', 'http://127.0.0.1:8/widget.min.js'),
     ['http://127.0.0.1:8/widget.min.js'])
 })
+
+test('a custom-domain Shopify password form limits the observation to the gate', async () => {
+  const url = 'https://store.example/password'
+  const observe = (formType: string) => observeInstall(url, { setupContext: async context => {
+    await context.route('**/*', route => route.fulfill({ contentType: 'text/html',
+      body: `<form action="/password"><input name="form_type" value="${formType}"><input type="password"></form>` }))
+  } })
+  await assert.rejects(checkInstall(url, { observe: () => observe('storefront_password') }), /when the storefront is public/)
+  const other = await checkInstall(url, { observe: () => observe('login') })
+  assert.equal(other.state, 'not_installed')
+})

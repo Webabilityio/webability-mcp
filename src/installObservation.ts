@@ -164,7 +164,8 @@ export async function observeInstall(url: string, options: ObserveInstallOptions
     const dom = await session.page.evaluate(`(() => {
       const o = window.__webabilityInstallObservation;
       if (!o) throw new Error('Install observation was interrupted by navigation');
-      return { ...o, scriptElements: Array.from(document.querySelectorAll('script[src], script[data-src]')).flatMap(s => {
+      const shopifyPasswordForm = !!document.querySelector('form[action="/password"] input[name="form_type"][value="storefront_password"]');
+      return { ...o, shopifyPasswordForm, scriptElements: Array.from(document.querySelectorAll('script[src], script[data-src]')).flatMap(s => {
         const type = s.getAttribute('type') || '';
         const attributes = Object.fromEntries(['data-cookieconsent', 'data-cookiecategory', 'data-consent'].filter(k => s.hasAttribute(k)).map(k => [k, s.getAttribute(k)]));
         // src and data-src are separate candidates (consent managers keep a

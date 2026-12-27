@@ -49,6 +49,11 @@ test('hosted check_install forwards the caller and preserves MCP states, evidenc
       assert.ok(!result.isError)
       assert.deepEqual(result.structuredContent, { ...diagnosis(state), state: state === 'installed' ? 'present' : state })
     }
+    response = Response.json({ ...diagnosis('not_installed'), finalUrl: 'https://preview.myshopify.com/password' })
+    const gated = await call(target)
+    assert.equal(gated.isError, true)
+    assert.ok(!('state' in (gated.structuredContent ?? {})))
+    assert.match(JSON.stringify(gated.content), /only inspect the Shopify password page.*when the storefront is public/)
     response = Response.json(failure, { status: 502 })
     const unknown = await call(target)
     assert.equal(unknown.isError, true)
@@ -97,6 +102,8 @@ test('CLI writes complete diagnoses to stdout and failures to stderr with distin
   }
   for (const [httpStatus, payload, message] of [
     [400, failure, /HTTP 400/], [429, failure, /at least one minute/], [502, failure, /HTTP 502.*Retry/], [422, failure, /HTTP 422.*Could not open the page.*Retry/],
+    [200, { ...diagnosis('not_installed'), finalUrl: 'https://preview.myshopify.com/password' }, /when the storefront is public/],
+    [200, { ...diagnosis('installed'), finalUrl: 'https://preview.myshopify.com/password/?return_to=cart' }, /only inspect the Shopify password page/],
     [200, { ...diagnosis('installed'), evidence: [] }, /Invalid check-install response/],
     [200, { ...diagnosis('installed'), state: 'unknown' }, /Invalid check-install response/],
   ] as const) {

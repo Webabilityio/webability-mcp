@@ -1,5 +1,5 @@
 import { normalizeUrlArg } from './publicUrl.js'
-import type { InstallEvidence } from './installCheck.js'
+import { assertStorefrontVisible, type InstallEvidence } from './installCheck.js'
 
 export const apiBaseUrl = () => process.env.WEBABILITY_API_URL || process.env.ABILYO_API_URL || 'https://api.webability.io'
 
@@ -73,5 +73,6 @@ export async function checkInstallApi(url: string, token?: string): Promise<Diag
     throw new Error([`HTTP ${response.status}`, guidance, retry].filter(Boolean).join(' '))
   }
   if (!diagnostic(body)) throw new Error('Invalid check-install response. Retry the check.')
+  assertStorefrontVisible(body.finalUrl)
   return body
 }
