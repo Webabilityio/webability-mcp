@@ -10,6 +10,22 @@ this tree, mirror, then publish. See `docs/releases/2026-11-30-tool-output-contr
 
 ## [Unreleased]
 
+## [1.16.0] — 2026-12-28
+
+### Added
+
+- **WCAG 1.4.10 Reflow** on every page scan: a line of text wider than a 320px
+  window is now a finding.
+- **`judge` and `unsettled`** on `scan_page` and `flow_scan`: whether the AI judge
+  ran, and how many findings got no verdict. Those are not in `issues[]`, so
+  0 issues with an `unsettled` count is not a clean page.
+- The structured result of `scan_page` carries `issues`, `offset` and
+  `nextOffset`, as `flow_scan` already did, so a client can page through the
+  whole list. It had only the top six.
+- `messageByPage` on a `flow_scan` finding whose message differs between pages.
+- `flow_scan` pages have a new status, `skipped_time`: the hosted time limit came
+  before the page was scanned.
+
 ### Fixed
 
 - **Hosted server crash**: a scan page torn down under the request guard no
@@ -21,6 +37,11 @@ this tree, mirror, then publish. See `docs/releases/2026-11-30-tool-output-contr
   `verify_fix` and `visual_audit`. A control that only a phone shows was not
   scanned, and `verify_fix` called it fixed.
 - `check_color_contrast` mixes a translucent text colour into the background.
+- The localhost tunnel reaches a dev server that listens on `::1` only, and sends
+  the query string unchanged.
+- A page that fails to load no longer leaves a browser running.
+- **Hosted sign-in** is finished only in the browser where the user clicked
+  Allow. A person who sends their sign-in link to someone else gets no access.
 
 ### Changed
 
