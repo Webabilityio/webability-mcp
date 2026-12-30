@@ -30,7 +30,7 @@ import { createServer } from './server.js'
 import { busyResponse, scanHtmlBusyRefusal } from './scanHtmlGate.js'
 import { SCAN_BUSY_RETRY_AFTER_S, createScanSlots, opensBrowser } from './scanAdmission.js'
 import { assertSigningSecret, handleOAuth, type OAuthHooks, wwwAuthenticate } from './oauth.js'
-import { anonCallCost, anonLimitClass, anonLimitMessage, appsAnonLimitMessage, calledTools, clientIp, createAnonLimiter, describeClientIpPolicy, operatorLimitClass, operatorLimitMessage } from './anonGate.js'
+import { MAX_JSONRPC_BATCH_SIZE, anonCallCost, anonLimitClass, anonLimitMessage, appsAnonLimitMessage, calledTools, clientIp, createAnonLimiter, describeClientIpPolicy, operatorLimitClass, operatorLimitMessage } from './anonGate.js'
 import { APPS_MCP_PATH, MCP_PATH, MCP_PATHS, PUBLIC_URL, SIGN_IN_MCP_PATH, appsChallenge, resourceMetadataUrl } from './signIn.js'
 import { SERVER_CARD_PATH, getServerCard } from './serverCard.js'
 import { INFO_PATH, infoMarkdown } from './info.js'
@@ -129,6 +129,7 @@ function sendJson(res: ServerResponse, status: number, body: unknown) {
 // ---------------------------------------------------------------------------
 const ANON_HEAVY_PER_HOUR = Number(process.env.ANON_HEAVY_PER_HOUR || 30)
 const ANON_AI_PER_HOUR = Number(process.env.ANON_AI_PER_HOUR || 10)
+const ANON_LIGHT_PER_HOUR = Number(process.env.ANON_LIGHT_PER_HOUR || 300)
 
 const anonLimiter = createAnonLimiter()
 
@@ -473,6 +474,21 @@ async function handleRequest(req: IncomingMessage, res: ServerResponse): Promise
   try {
     const body = req.method === 'POST' ? await readJsonBody(req) : undefined
 
+    // Reject oversized JSON-RPC batch arrays before the SDK fans them out
+    // concurrently in memory (one <5 MB POST can carry tens of thousands of
+    // unthrottled tool calls and OOM this single-container process).
+    if (Array.isArray(body) && body.length > MAX_JSONRPC_BATCH_SIZE) {
+      sendJson(res, 400, {
+        jsonrpc: '2.0',
+        error: {
+          code: -32600,
+          message: `Batch request too large: maximum ${MAX_JSONRPC_BATCH_SIZE} messages per request (received ${body.length})`,
+        },
+        id: null,
+      })
+      return
+    }
+
 
     // scan_html's in-process engine is ONE jsdom document per process. Past its
     // queue depth a call would wait behind an unknown number of multi-second
@@ -509,7 +525,28 @@ async function handleRequest(req: IncomingMessage, res: ServerResponse): Promise
       const tools = calledTools(body)
       for (const tool of tools) {
         const cls = anonLimitClass(tool)
-        if (!cls) continue
+        if (!cls) {
+          const light = anonLimiter.allow(`${ip}:light`, ANON_LIGHT_PER_HOUR)
+          if (!light.ok) {
+            res.setHeader('Retry-After', String(light.retryAfterS))
+            const text = `Anonymous fair-use limit reached: ${ANON_LIGHT_PER_HOUR} requests per hour from this IP address. It resets in ${light.retryAfterS < 60 ? `${light.retryAfterS} s` : `${Math.ceil(light.retryAfterS / 60)} min`} (at ${new Date(light.resetAt).toISOString().slice(11, 16)} UTC).`
+            if (mcpPath === APPS_MCP_PATH) {
+              sendJson(res, 200, appsLimitedResponse(body, text))
+              return
+            }
+            sendJson(res, 429, {
+              jsonrpc: '2.0',
+              error: {
+                code: -32001,
+                message: text,
+                data: { limit: ANON_LIGHT_PER_HOUR, perHours: 1, retryAfterSeconds: light.retryAfterS, resetAt: new Date(light.resetAt).toISOString() },
+              },
+              id: null,
+            })
+            return
+          }
+          continue
+        }
         const limit = cls === 'ai' ? ANON_AI_PER_HOUR : ANON_HEAVY_PER_HOUR
         const gate = anonLimiter.allow(`${ip}:${cls}`, limit, anonCallCost(tool))
         if (!gate.ok) {

@@ -110,6 +110,9 @@ export function anonLimitClass(call: ToolCall): 'heavy' | 'ai' | null {
 
 const WINDOW_MS = 60 * 60 * 1000
 
+/** Max JSON-RPC messages accepted in a single HTTP POST batch. */
+export const MAX_JSONRPC_BATCH_SIZE = 20
+
 /** One anonymous AI-fix unit is 16 KB of relayed payload. */
 const AI_WEIGHT_UNIT_BYTES = 16 * 1024
 
