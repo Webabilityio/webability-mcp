@@ -15,8 +15,8 @@ importers:
         specifier: 0.17.0
         version: 0.17.0(@modelcontextprotocol/sdk@1.32.0(zod@4.6.5))(posthog-node@5.55.0)
       '@webability/core':
-        specifier: 1.25.0
-        version: 1.25.0(playwright-core@1.59.1)(playwright@1.59.1)
+        specifier: 1.25.1
+        version: 1.25.1(playwright-core@1.59.1)(playwright@1.59.1)
       axe-core:
         specifier: ^4.11.3
         version: 4.13.0
@@ -646,8 +646,8 @@ packages:
   '@types/ws@8.18.2':
     resolution: {integrity: sha512-67MQl+fpWKVTT1NYdnmo3U4sc/xPo/zQBncVnI74qmQa0z/b+1g6iYqNmGCPbxO+zz2aklb08a0oHfegiVd0/w==}
 
-  '@webability/core@1.25.0':
-    resolution: {integrity: sha512-qLJYITqWb9ECYK2uziuQCMeu+3VVrSN7nDxRIquWB170/i210wkJNfUg7gEpfLImLixVzI8lNW7ZFBWv4rrGmg==}
+  '@webability/core@1.25.1':
+    resolution: {integrity: sha512-VWHWJ1MFOAnA/fsd4MtPFkTlwScV7VSMYiH2XWCIi7qf/QMfLd3xfEMSSVD3GO/SmuPuhsGs6m6dF/mmTT1wKg==}
     engines: {node: '>=18'}
     peerDependencies:
       playwright: ^1.40.0
@@ -1720,7 +1720,7 @@ snapshots:
     dependencies:
       '@types/node': 25.9.9
 
-  '@webability/core@1.25.0(playwright-core@1.59.1)(playwright@1.59.1)':
+  '@webability/core@1.25.1(playwright-core@1.59.1)(playwright@1.59.1)':
     dependencies:
       '@axe-core/playwright': 4.13.0(playwright-core@1.59.1)
       css-what: 6.2.2
